@@ -94,6 +94,14 @@ BuiltinToolType = Literal[
     "browser_hover",
     "browser_select_option",
     "browser_screenshot",
+    "ctx_list",
+    "ctx_peek",
+    "ctx_grep",
+    "ctx_write",
+    "ctx_eval",
+    "rlm_query",
+    "rlm_map",
+    "rlm_verify",
 ]
 
 # Permission policy for built-in tools. Custom tools are always client-controlled

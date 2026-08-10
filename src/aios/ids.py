@@ -81,6 +81,9 @@ MODEL_PROVIDER: Final = "mp"
 # account's own ``acc_`` id (one computer per account by construction).
 BROWSER_GRANT: Final = "bgr"
 BROWSER_CALL: Final = "bcall"
+# RLM context variables (docs/rlm.md): named out-of-context content handles,
+# session- or agent-scoped. See migration 0159.
+CONTEXT_VARIABLE: Final = "ctxv"
 
 _PREFIXES: Final = frozenset(
     {
@@ -115,6 +118,7 @@ _PREFIXES: Final = frozenset(
         MODEL_PROVIDER,
         BROWSER_GRANT,
         BROWSER_CALL,
+        CONTEXT_VARIABLE,
     }
 )
 
