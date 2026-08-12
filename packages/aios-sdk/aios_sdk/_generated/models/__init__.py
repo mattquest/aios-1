@@ -214,6 +214,7 @@ from .post_connector_runtime_lifecycle_response_post_connector_runtime_lifecycle
 from .post_connector_runtime_session_lifecycle_response_post_connector_runtime_session_lifecycle import (
     PostConnectorRuntimeSessionLifecycleResponsePostConnectorRuntimeSessionLifecycle,
 )
+from .purge_account_mode import PurgeAccountMode
 from .recent_chat import RecentChat
 from .require_approval import RequireApproval
 from .run_completion_source import RunCompletionSource
@@ -602,6 +603,7 @@ __all__ = (
     "PostConnectorRuntimeChatLifecycleResponsePostConnectorRuntimeChatLifecycle",
     "PostConnectorRuntimeLifecycleResponsePostConnectorRuntimeLifecycle",
     "PostConnectorRuntimeSessionLifecycleResponsePostConnectorRuntimeSessionLifecycle",
+    "PurgeAccountMode",
     "RecentChat",
     "RequireApproval",
     "RunCompletionSource",
