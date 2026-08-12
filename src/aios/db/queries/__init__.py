@@ -550,7 +550,6 @@ from .events import (  # noqa: E402
     append_event,
     blended_r_eff,
     confirmed_unresolved_predicate,
-    count_tool_errors_since_last_user,
     find_latest_interrupt_seq,
     find_latest_model_workflow_park,
     find_model_workflow_harvest,
@@ -577,6 +576,7 @@ from .events import (  # noqa: E402
     read_windowed_events,
     recompute_session_channels,
     replace_event_data,
+    tool_error_counts_since_last_user,
 )
 from .files import (  # noqa: E402
     get_file,
@@ -936,7 +936,6 @@ __all__ = [
     "count_session_triggers",
     "count_stuck_running_trigger_runs",
     "database_size",
-    "count_tool_errors_since_last_user",
     "decrement_open_tool_call_count",
     "default_inbound_policy_if_unset",
     "delete_chat_session",
@@ -1218,6 +1217,7 @@ __all__ = [
     "touch_browser_grant_heartbeat",
     "spill_tool_result_variable",
     "summarize_session_tool_calls",
+    "tool_error_counts_since_last_user",
     "try_record_inbound_ack",
     "unscoped_clear_pending_snapshot_reset_notice",
     "unscoped_clear_session_snapshot",
