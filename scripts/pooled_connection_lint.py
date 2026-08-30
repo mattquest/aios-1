@@ -81,6 +81,7 @@ _DB_HELPER_SYMBOLS = frozenset(
         "accounting_queries.ranked_consumers",
         "accounting_queries.usage_for_node",
         "accounting_queries.usage_for_nodes",
+        "account_purge.purge_account_host_artifacts_while_locked",
         "accounts_service.resolve_effective_timezone_on",
         "agents_service.load_for_session",
         "agents_service.validate_pinned_agent_version",
