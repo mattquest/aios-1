@@ -16,8 +16,8 @@ mismatched or invalid same-named object fails closed.  When the target is absent
 (fresh database or retry after an interrupted rename), the proven candidate is
 renamed into place.
 
-Revision ID: 0161
-Revises: 0160
+Revision ID: 0184
+Revises: 0183
 Create Date: 2026-07-13
 """
 
@@ -27,8 +27,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0161"
-down_revision: str = "0160"
+revision: str = "0184"
+down_revision: str = "0183"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -11,7 +11,7 @@ no FK (its account scope was added in 0098). Add a validated CASCADE FK so an
 inbound race cannot leave a post-purge ledger orphan.
 
 Revision ID: 0114
-Revises: 0113
+Revises: 0184
 Create Date: 2026-07-13
 """
 
@@ -21,8 +21,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0162"
-down_revision: str = "0161"
+revision: str = "0185"
+down_revision: str = "0184"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

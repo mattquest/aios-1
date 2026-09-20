@@ -183,7 +183,12 @@ def _is_lock_not_available(exc: BaseException) -> bool:
 
 def _run_migrate() -> int:
     from aios.config import get_settings
-    from aios.db.migrations import _migration_admission, apply_procrastinate_schema, migration_lock, upgrade_to_head
+    from aios.db.migrations import (
+        _migration_admission,
+        apply_procrastinate_schema,
+        migration_lock,
+        upgrade_to_head,
+    )
     from aios.logging import configure_logging, get_logger
 
     settings = get_settings()

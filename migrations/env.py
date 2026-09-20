@@ -15,6 +15,8 @@ import os
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+from aios.db.fork_migrations import reconcile_legacy_fork_revision
+
 config = context.config
 
 # Pull the connection URL from the environment instead of alembic.ini.
@@ -58,6 +60,8 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
+        with connection.begin():
+            reconcile_legacy_fork_revision(connection)
         context.configure(
             connection=connection,
             target_metadata=target_metadata,

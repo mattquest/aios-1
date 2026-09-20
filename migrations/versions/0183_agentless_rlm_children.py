@@ -16,8 +16,8 @@ covers both arms (every workflow generic child is also ``surface_frozen``
 TRUE), and ``load_for_session`` still fails closed on a frozen row with no
 snapshot.
 
-Revision ID: 0160
-Revises: 0159
+Revision ID: 0183
+Revises: 0182
 Create Date: 2026-08-11
 """
 
@@ -27,8 +27,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0160"
-down_revision: str = "0159"
+revision: str = "0183"
+down_revision: str = "0182"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

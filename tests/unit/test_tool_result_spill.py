@@ -16,10 +16,10 @@ from unittest.mock import AsyncMock, patch
 from aios.db import queries
 from aios.models.context_variables import MAX_CONTENT_BYTES
 from aios.sandbox.tool_result_spill import (
-    PREVIEW_CHARS,
     _MAX_TOOL_RESULT_PARTS,
-    cap_tool_result_parts,
+    PREVIEW_CHARS,
     cap_tool_result_content,
+    cap_tool_result_parts,
     spill_variable_name,
 )
 
@@ -166,5 +166,3 @@ class TestCapToolResultParts:
         out = cap_tool_result_parts(parts, max_chars=4)
         assert out[:5] == parts[:5]
         assert out[5] == self._text("tail")
-
-

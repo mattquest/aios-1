@@ -1117,6 +1117,8 @@ def _mcp_input_schema(
         parameters = function.get("parameters")
         return parameters if isinstance(parameters, dict) else None
     return None
+
+
 def _mcp_parameters_schema(qualified_name: str, *, url: str) -> dict[str, Any] | None:
     """Look up sanitized ``function.parameters`` from the discovery cache.
 

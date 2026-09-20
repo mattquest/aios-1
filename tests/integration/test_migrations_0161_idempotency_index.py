@@ -80,12 +80,12 @@ async def _index_state(db_url: str) -> list[asyncpg.Record]:
 @pytest.mark.integration
 def test_upgrade_replaces_old_lineage_index(postgres: object) -> None:
     db_url = _alembic_url(postgres)
-    to_0160 = _run_alembic(["upgrade", "0160"], db_url)
+    to_0160 = _run_alembic(["upgrade", "0183"], db_url)
     assert to_0160.returncode == 0, to_0160.stderr
 
     asyncio.run(_execute(db_url, CREATE_OLD_LINEAGE_INDEX))
 
-    upgraded = _run_alembic(["upgrade", "0161"], db_url)
+    upgraded = _run_alembic(["upgrade", "0184"], db_url)
     assert upgraded.returncode == 0, upgraded.stderr
 
     indexes = asyncio.run(_index_state(db_url))
@@ -103,12 +103,12 @@ def test_upgrade_replaces_old_lineage_index(postgres: object) -> None:
 @pytest.mark.integration
 def test_upgrade_rejects_mismatched_same_named_index(postgres: object) -> None:
     db_url = _alembic_url(postgres)
-    to_0160 = _run_alembic(["upgrade", "0160"], db_url)
+    to_0160 = _run_alembic(["upgrade", "0183"], db_url)
     assert to_0160.returncode == 0, to_0160.stderr
 
     asyncio.run(_execute(db_url, f"CREATE INDEX {INDEX_NAME} ON events (id)"))
 
-    upgraded = _run_alembic(["upgrade", "0161"], db_url)
+    upgraded = _run_alembic(["upgrade", "0184"], db_url)
     assert upgraded.returncode != 0
     assert "mismatched definition" in upgraded.stderr
 
@@ -116,7 +116,7 @@ def test_upgrade_rejects_mismatched_same_named_index(postgres: object) -> None:
 @pytest.mark.integration
 def test_upgrade_recovers_reserved_retry_artifact(postgres: object) -> None:
     db_url = _alembic_url(postgres)
-    to_0160 = _run_alembic(["upgrade", "0160"], db_url)
+    to_0160 = _run_alembic(["upgrade", "0183"], db_url)
     assert to_0160.returncode == 0, to_0160.stderr
 
     # Simulate an interrupted attempt that left the reserved candidate name.
@@ -127,7 +127,7 @@ def test_upgrade_recovers_reserved_retry_artifact(postgres: object) -> None:
         )
     )
 
-    upgraded = _run_alembic(["upgrade", "0161"], db_url)
+    upgraded = _run_alembic(["upgrade", "0184"], db_url)
     assert upgraded.returncode == 0, upgraded.stderr
 
     indexes = asyncio.run(_index_state(db_url))
@@ -141,10 +141,10 @@ def test_upgrade_recovers_reserved_retry_artifact(postgres: object) -> None:
 @pytest.mark.integration
 def test_upgrade_builds_index_on_fresh_lineage(postgres: object) -> None:
     db_url = _alembic_url(postgres)
-    to_0160 = _run_alembic(["upgrade", "0160"], db_url)
+    to_0160 = _run_alembic(["upgrade", "0183"], db_url)
     assert to_0160.returncode == 0, to_0160.stderr
 
-    upgraded = _run_alembic(["upgrade", "0161"], db_url)
+    upgraded = _run_alembic(["upgrade", "0184"], db_url)
     assert upgraded.returncode == 0, upgraded.stderr
 
     indexes = asyncio.run(_index_state(db_url))

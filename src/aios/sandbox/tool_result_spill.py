@@ -33,7 +33,6 @@ import hashlib
 import re
 from dataclasses import dataclass
 from typing import Any
-from typing import Any
 
 import asyncpg
 
@@ -108,7 +107,9 @@ async def cap_tool_result(
     (:func:`cap_tool_result_parts`).
     """
     if isinstance(content, str):
-        return await cap_tool_result_content(executor, session_id, tool_call_id, content, max_chars=max_chars)
+        return await cap_tool_result_content(
+            executor, session_id, tool_call_id, content, max_chars=max_chars
+        )
     return CappedToolResult(
         content=cap_tool_result_parts(content, max_chars=max_chars), variable_name=None
     )
@@ -240,5 +241,3 @@ def cap_tool_result_parts(parts: list[dict[str, Any]], *, max_chars: int) -> lis
             }
         )
     return out
-
-

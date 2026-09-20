@@ -62,6 +62,10 @@ def _migration_admission(db_url: str) -> Iterator[bool]:
         with engine.connect() as conn:
             conn.execute(text("SELECT pg_advisory_lock(:key)"), {"key": _MIGRATION_LOCK_ID})
             try:
+                from aios.db.fork_migrations import reconcile_legacy_fork_revision
+
+                if reconcile_legacy_fork_revision(conn):
+                    conn.commit()
                 table = conn.execute(text("SELECT to_regclass('alembic_version')")).scalar()
                 current = (
                     {

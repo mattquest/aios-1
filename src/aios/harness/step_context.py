@@ -783,10 +783,6 @@ async def compose_step_context(
         omission=omission,
     )
 
-    context_vars_block = build_context_vars_tail_block(prelude.context_variables)
-    if context_vars_block is not None:
-        ctx.messages.append(context_vars_block)
-
     # Reminders (``aios.harness.reminders``): the standing per-step reminders
     # — channels listing, open obligations, concise nag, trailing-stimulus
     # notice — are durable rows written only when their content changes or
@@ -815,6 +811,10 @@ async def compose_step_context(
     if persist_reminders:
         await persist_reminder_rows(pool, plan, session_id=session.id, account_id=account_id)
     ctx.messages.extend(reminder_message(item.content) for item in plan.writes)
+
+    context_vars_block = build_context_vars_tail_block(prelude.context_variables)
+    if context_vars_block is not None:
+        ctx.messages.append(context_vars_block)
 
     # Merge consecutive user inbounds into one turn (Anthropic requires
     # alternating roles). This replaces the old "." placeholder separator,

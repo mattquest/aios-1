@@ -2063,6 +2063,10 @@ def stub_missing_reasoning_content(
     return messages
 
 
+EPHEMERAL_TAIL_KEY = "_aios_ephemeral_tail"
+"""Render-only context-variable roster marker, stripped before provider calls."""
+
+
 _USER_MESSAGE_SEPARATOR_CONTENT = "."
 """Single-byte placeholder for the role-transition separator.
 
@@ -2137,4 +2141,6 @@ def _concat_user_messages(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any
         la = ca if isinstance(ca, list) else [{"type": "text", "text": ca or ""}]
         lb = cb if isinstance(cb, list) else [{"type": "text", "text": cb or ""}]
         merged = {"role": "user", "content": [*la, *lb]}
+    if a.get(EPHEMERAL_TAIL_KEY) or b.get(EPHEMERAL_TAIL_KEY):
+        merged[EPHEMERAL_TAIL_KEY] = True
     return merged

@@ -20,8 +20,8 @@ copies. Grants carry no access mode — the read path is the only consumer
 (a child that should write holds ``ctx_write`` in its surface and writes
 its OWN scope, never a granted variable).
 
-Revision ID: 0159
-Revises: 0158
+Revision ID: 0182
+Revises: 0181
 Create Date: 2026-08-10
 """
 
@@ -31,14 +31,14 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0159"
-down_revision: str = "0158"
+revision: str = "0182"
+down_revision: str = "0181"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
-def upgrade() -> None:
-    op.execute(r"""
+def _create() -> None:
+    _adopt(r"""
         CREATE TABLE context_variables (
             id                 text PRIMARY KEY,
             account_id         text NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -73,17 +73,17 @@ def upgrade() -> None:
             )
         )
     """)
-    op.execute("""
+    _adopt("""
         CREATE UNIQUE INDEX context_variables_session_name_uniq
             ON context_variables (session_id, name)
             WHERE archived_at IS NULL AND scope = 'session'
     """)
-    op.execute("""
+    _adopt("""
         CREATE UNIQUE INDEX context_variables_agent_name_uniq
             ON context_variables (account_id, agent_id, name)
             WHERE archived_at IS NULL AND scope = 'agent'
     """)
-    op.execute(r"""
+    _adopt(r"""
         CREATE TABLE context_variable_grants (
             session_id          text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
             context_variable_id text NOT NULL REFERENCES context_variables(id) ON DELETE CASCADE,
@@ -96,7 +96,7 @@ def upgrade() -> None:
     # call) scopes the children counter; ``turn_key`` (last_user_seq at spawn)
     # scopes the harvested child-token accumulator. Counters reset when their
     # key advances — enforced in the atomic upsert, not by a sweeper.
-    op.execute(r"""
+    _adopt(r"""
         CREATE TABLE rlm_ledgers (
             session_id       text PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
             step_key         bigint NOT NULL,
@@ -106,6 +106,74 @@ def upgrade() -> None:
             updated_at       timestamptz NOT NULL DEFAULT now()
         )
     """)
+
+
+def _signature(table: str) -> object:
+    from sqlalchemy import text
+
+    return (
+        op.get_bind()
+        .execute(
+            text("""
+        SELECT jsonb_build_object(
+            'columns', (SELECT jsonb_agg(jsonb_build_array(
+                a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+                pg_get_expr(d.adbin, d.adrelid)) ORDER BY a.attnum)
+                FROM pg_attribute a LEFT JOIN pg_attrdef d
+                ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+                WHERE a.attrelid=to_regclass(:table) AND a.attnum>0 AND NOT a.attisdropped),
+            'constraints', (SELECT jsonb_agg(jsonb_build_array(
+                replace(pg_get_constraintdef(c.oid, true), :table, '<table>'), c.convalidated)
+                ORDER BY pg_get_constraintdef(c.oid, true)) FROM pg_constraint c
+                WHERE c.conrelid=to_regclass(:table))
+        )
+    """),
+            {"table": table},
+        )
+        .scalar()
+    )
+
+
+def _adopt(sql: str) -> None:
+    """Validate existing legacy tables/indexes against fresh canonical objects."""
+    import re
+
+    from sqlalchemy import text
+
+    match = re.search(r"CREATE (?:UNIQUE INDEX|TABLE) (\w+)", sql)
+    assert match is not None
+    name = match[1]
+    candidate = name + "_0182_candidate"
+    bind = op.get_bind()
+    exists = bind.execute(text("SELECT to_regclass(:name)"), {"name": name}).scalar()
+    if exists is None:
+        op.execute(sql)
+        return
+    kind = "TABLE" if "CREATE TABLE" in sql else "INDEX"
+    op.execute(f"DROP {kind} IF EXISTS {candidate}")
+    op.execute(sql.replace(name, candidate))
+    if kind == "TABLE":
+        matches = _signature(name) == _signature(candidate)
+    else:
+
+        def signature(index: str) -> object:
+            return bind.execute(
+                text("""
+                SELECT indisvalid, indisready,
+                    replace(pg_get_indexdef(indexrelid), :name, '<index>')
+                FROM pg_index WHERE indexrelid=to_regclass(:name)
+            """),
+                {"name": index},
+            ).one()
+
+        matches = signature(name) == signature(candidate)
+    if not matches:
+        raise RuntimeError(f"legacy {name} does not match revision 0182")
+    op.execute(f"DROP {kind} {candidate}")
+
+
+def upgrade() -> None:
+    _create()
 
 
 def downgrade() -> None:

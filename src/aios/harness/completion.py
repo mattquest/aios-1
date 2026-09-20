@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 import litellm
 
 from aios.config import get_settings
-from aios.harness.context import _USER_MESSAGE_SEPARATOR_CONTENT
+from aios.harness.context import _USER_MESSAGE_SEPARATOR_CONTENT, EPHEMERAL_TAIL_KEY
 from aios.harness.context_admission import (
     AdmissionMode,
     AdmissionReport,
@@ -524,11 +524,9 @@ def inject_cache_breakpoints(
 
     1. **System message** — cache-stable across steps.
     2. **Last tool definition** — cache-stable while tools don't change.
-    3. **Last conversation message** — every message is event-sourced now
-       that the harness's standing reminders are durable rows
-       (``aios.harness.reminders``), so the last message is the last one the
-       next step will replay byte-for-byte; only an empty-assistant
-       separator (a wasted breakpoint) is skipped.
+    3. **Last stable conversation message** — standing reminders are durable
+       rows; the fork's render-only context-variable roster and separators
+       are skipped. Its internal marker is stripped on every route.
 
     The breakpoint on the last message is what lets the conversation prefix
     cache across steps: the next step's conversation-through-last-event is
@@ -537,18 +535,19 @@ def inject_cache_breakpoints(
     if not messages:
         return
 
-    if model_descriptor(model).cache_channel is not CacheChannel.ANTHROPIC:
-        return
+    if model_descriptor(model).cache_channel is CacheChannel.ANTHROPIC:
+        if messages[0].get("role") == "system":
+            _set_content_block_cache(messages[0])
+        if tools:
+            tools[-1]["cache_control"] = _CACHE_CONTROL
+        idx = _last_stable_message_index(messages)
+        if idx is not None and messages[idx].get("role") != "system":
+            _set_content_block_cache(messages[idx])
 
-    if messages[0].get("role") == "system":
-        _set_content_block_cache(messages[0])
-
-    if tools:
-        tools[-1]["cache_control"] = _CACHE_CONTROL
-
-    idx = _last_stable_message_index(messages)
-    if idx is not None and messages[idx].get("role") != "system":
-        _set_content_block_cache(messages[idx])
+    # The fork's context-variable roster still changes every step. Keep its
+    # internal marker off the wire on every provider route.
+    for msg in messages:
+        msg.pop(EPHEMERAL_TAIL_KEY, None)
 
 
 def _last_stable_message_index(messages: list[dict[str, Any]]) -> int | None:
@@ -564,7 +563,7 @@ def _last_stable_message_index(messages: list[dict[str, Any]]) -> int | None:
     returns ``None``.
     """
     for i in range(len(messages) - 1, -1, -1):
-        if _is_separator_placeholder(messages[i]):
+        if messages[i].get(EPHEMERAL_TAIL_KEY) or _is_separator_placeholder(messages[i]):
             continue
         return i
     return None

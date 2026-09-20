@@ -40,7 +40,7 @@ async def _fetchval(db_url: str, sql: str) -> object:
 @pytest.mark.integration
 def test_0162_backfills_orphans_and_adds_valid_cascade_fk(postgres: object) -> None:
     db_url = _alembic_url(postgres)
-    assert _run_alembic(["upgrade", "0161"], db_url).returncode == 0
+    assert _run_alembic(["upgrade", "0184"], db_url).returncode == 0
     asyncio.run(
         _execute(
             db_url,
@@ -57,7 +57,7 @@ def test_0162_backfills_orphans_and_adds_valid_cascade_fk(postgres: object) -> N
         )
     )
 
-    up = _run_alembic(["upgrade", "0162"], db_url)
+    up = _run_alembic(["upgrade", "0185"], db_url)
     assert up.returncode == 0, f"upgrade failed:\n{up.stderr}\n{up.stdout}"
     assert (
         asyncio.run(
@@ -94,8 +94,8 @@ def test_0162_backfills_orphans_and_adds_valid_cascade_fk(postgres: object) -> N
 @pytest.mark.integration
 def test_0162_clean_downgrade_removes_receipt_and_fk(postgres: object) -> None:
     db_url = _alembic_url(postgres)
-    assert _run_alembic(["upgrade", "0162"], db_url).returncode == 0
-    down = _run_alembic(["downgrade", "0161"], db_url)
+    assert _run_alembic(["upgrade", "0185"], db_url).returncode == 0
+    down = _run_alembic(["downgrade", "0184"], db_url)
     assert down.returncode == 0, f"downgrade failed:\n{down.stderr}\n{down.stdout}"
     assert (
         asyncio.run(
@@ -119,7 +119,7 @@ def test_0162_clean_downgrade_removes_receipt_and_fk(postgres: object) -> None:
 @pytest.mark.integration
 def test_0162_adopts_exact_legacy_schema(postgres: object) -> None:
     db_url = _alembic_url(postgres)
-    assert _run_alembic(["upgrade", "0161"], db_url).returncode == 0
+    assert _run_alembic(["upgrade", "0184"], db_url).returncode == 0
     asyncio.run(
         _execute(
             db_url,
@@ -149,7 +149,7 @@ def test_0162_adopts_exact_legacy_schema(postgres: object) -> None:
         )
     )
 
-    up = _run_alembic(["upgrade", "0162"], db_url)
+    up = _run_alembic(["upgrade", "0185"], db_url)
     assert up.returncode == 0, f"upgrade failed:\n{up.stderr}\n{up.stdout}"
     assert (
         asyncio.run(
@@ -166,7 +166,7 @@ def test_0162_adopts_exact_legacy_schema(postgres: object) -> None:
 @pytest.mark.integration
 def test_0162_rejects_mismatched_legacy_fk(postgres: object) -> None:
     db_url = _alembic_url(postgres)
-    assert _run_alembic(["upgrade", "0161"], db_url).returncode == 0
+    assert _run_alembic(["upgrade", "0184"], db_url).returncode == 0
     asyncio.run(
         _execute(
             db_url,
@@ -178,7 +178,7 @@ def test_0162_rejects_mismatched_legacy_fk(postgres: object) -> None:
         )
     )
 
-    up = _run_alembic(["upgrade", "0162"], db_url)
+    up = _run_alembic(["upgrade", "0185"], db_url)
     assert up.returncode != 0
     assert "does not match revision 0162" in up.stderr
 
@@ -187,7 +187,7 @@ def test_0162_rejects_mismatched_legacy_fk(postgres: object) -> None:
 @pytest.mark.integration
 def test_0162_rejects_mismatched_legacy_receipt_table(postgres: object) -> None:
     db_url = _alembic_url(postgres)
-    assert _run_alembic(["upgrade", "0161"], db_url).returncode == 0
+    assert _run_alembic(["upgrade", "0184"], db_url).returncode == 0
     asyncio.run(
         _execute(
             db_url,
@@ -200,6 +200,6 @@ def test_0162_rejects_mismatched_legacy_receipt_table(postgres: object) -> None:
         )
     )
 
-    up = _run_alembic(["upgrade", "0162"], db_url)
+    up = _run_alembic(["upgrade", "0185"], db_url)
     assert up.returncode != 0
     assert "does not match revision 0162" in up.stderr

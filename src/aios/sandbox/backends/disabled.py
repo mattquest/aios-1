@@ -13,6 +13,8 @@ docker-socket traceback.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from aios.sandbox.backends.base import (
     CommandResult,
     ManagedImage,
@@ -79,6 +81,12 @@ class DisabledBackend:
         return True
 
     async def image_size(self, image: str) -> int:
+        raise SandboxBackendError(_REFUSAL)
+
+    async def save_image(self, image: str, path: Path) -> None:
+        raise SandboxBackendError(_REFUSAL)
+
+    async def load_image(self, path: Path) -> None:
         raise SandboxBackendError(_REFUSAL)
 
     async def image_labels(self, image: str) -> dict[str, str] | None:
