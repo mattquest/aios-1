@@ -22,7 +22,6 @@ from aios.sandbox.volumes import (
     memory_store_host_dir,
     memory_store_lock_path,
     memory_stores_root,
-    run_workspace_dir,
     session_repos_root,
     uploads_root,
 )
@@ -100,7 +99,9 @@ def purge_account_host_artifacts(manifest: AccountCascadePurgeManifest) -> None:
         _remove_confined_entry(uploads, session.id)
         _remove_confined_entry(session_repos, session.id)
 
-    runs_root = run_workspace_dir("_").parent
+    # Current account-scoped run scratch was removed with the account root.
+    # Also erase legacy globally keyed run directories from pre-upstream deploys.
+    runs_root = workspace_root / "_runs"
     for run_id in manifest.workflow_run_ids:
         _remove_confined_entry(runs_root, run_id)
 

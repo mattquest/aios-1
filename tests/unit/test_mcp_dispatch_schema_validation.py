@@ -128,6 +128,7 @@ def _install_cached_schema(parameters: dict[str, Any]) -> McpSessionPool:
         "agt_1:3",
         [_openai_tool(_QUALIFIED, parameters)],
         None,
+        server_name="kine",
     )
     runtime.mcp_session_pool = pool
     return pool
@@ -251,6 +252,7 @@ class TestMcpDispatchSchemaValidation:
             "agt_1:3",
             [_openai_tool(_QUALIFIED, {"type": "object", "properties": {"a": {"type": "string"}}})],
             None,
+            server_name="kine",
         )
         pool.set_cached_tools(
             _URL,
@@ -259,6 +261,7 @@ class TestMcpDispatchSchemaValidation:
             "agt_1:3",
             [_openai_tool(_QUALIFIED, {"type": "object", "properties": {"b": {"type": "number"}}})],
             None,
+            server_name="kine",
         )
         runtime.mcp_session_pool = pool
         bound_log = MagicMock()
@@ -286,7 +289,9 @@ class TestMcpDispatchSchemaValidation:
         tool.outputSchema = None
         envelope = make_function_tool(_QUALIFIED, tool)
         pool = McpSessionPool()
-        pool.set_cached_tools(_URL, "v", _headers_key(None), "agt_1:3", [envelope], None)
+        pool.set_cached_tools(
+            _URL, "v", _headers_key(None), "agt_1:3", [envelope], None, server_name="kine"
+        )
         runtime.mcp_session_pool = pool
 
         captured: dict[str, Any] = {}

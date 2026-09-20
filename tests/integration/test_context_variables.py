@@ -98,8 +98,10 @@ async def _seed_conn_session(
         tools=[],
         mcp_servers=[],
         http_servers=[],
+        ssh_servers=[],
         description=None,
         metadata={},
+        output_style="default",
         litellm_extra={},
         window_min=50_000,
         window_max=150_000,
@@ -618,6 +620,7 @@ async def test_agentless_rlm_child_insert_passes_sessions_check(
             tools=[],
             mcp_servers=[],
             http_servers=[],
+            ssh_servers=[],
         )
     assert created is not None
     assert created.agent_id is None

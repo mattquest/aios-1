@@ -52,6 +52,7 @@ def test_host_cleanup_erases_only_canonical_account_artifacts(
     ]
     for path in owned:
         _seed(path)
+    _seed(tmp_path / "acc_target" / "_runs" / "run_target")
     lock = tmp_path / "_memory_stores" / "mem_target.lock"
     lock.write_text("lock")
     unrelated = tmp_path / "_github_repos" / "shared-cache"

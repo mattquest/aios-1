@@ -716,7 +716,10 @@ class McpSessionPool:
         local validation instead of picking an arbitrary schema.
         """
         candidates: list[dict[str, Any]] = []
-        for (pool_key, _binding_id), (tools, _instructions) in self._tool_cache.items():
+        for (pool_key, _binding_id, _server_name), (
+            tools,
+            _instructions,
+        ) in self._tool_cache.items():
             if url is not None and pool_key[0] != url:
                 continue
             for td in tools:

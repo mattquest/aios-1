@@ -73,6 +73,8 @@ def make_prelude(
         skill_versions=[],
         obligations=[],
         reminders_upper_bound_local=reminders_upper_bound_local,
+        context_variables=[],
+        context_vars_block_upper_bound_local=0,
     )
 
 

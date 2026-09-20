@@ -436,7 +436,7 @@ class TestCircuitBreaker:
             },
         }
         pool = McpSessionPool()
-        pool.set_cached_tools(URL, "v", EMPTY_KEY, "agt_1:3", [envelope], None)
+        pool.set_cached_tools(URL, "v", EMPTY_KEY, "agt_1:3", [envelope], None, server_name="kine")
         assert pool.lookup_cached_tool_parameters("mcp__kine__propose_workout") == schema
         assert pool.lookup_cached_tool_parameters("mcp__kine__propose_workout", url=URL) == schema
         assert (
@@ -465,6 +465,7 @@ class TestCircuitBreaker:
                 }
             ],
             None,
+            server_name="kine",
         )
         pool.set_cached_tools(
             URL,
@@ -481,6 +482,7 @@ class TestCircuitBreaker:
                 }
             ],
             None,
+            server_name="kine",
         )
         assert pool.lookup_cached_tool_parameters("mcp__kine__propose_workout", url=URL) == schema
 
@@ -503,6 +505,7 @@ class TestCircuitBreaker:
                 }
             ],
             None,
+            server_name="kine",
         )
         pool.set_cached_tools(
             URL,
@@ -519,5 +522,6 @@ class TestCircuitBreaker:
                 }
             ],
             None,
+            server_name="kine",
         )
         assert pool.lookup_cached_tool_parameters("mcp__kine__propose_workout", url=URL) is None

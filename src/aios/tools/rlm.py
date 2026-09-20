@@ -128,6 +128,7 @@ def _child_surface(tool_types: tuple[str, ...], launcher: Any) -> Surface:
         tools=[ToolSpec(type=t) for t in tool_types],
         mcp_servers=[],
         http_servers=[],
+        ssh_servers=[],
     )
     return attenuation_service.clamp(declared, surface_of(launcher))
 
