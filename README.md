@@ -269,6 +269,8 @@ The harness turns the event log into a running agent. There is no controller loo
 | Var | Purpose |
 |---|---|
 | `AIOS_MODEL_CALL_DEADLINE_S` | Single model-call deadline (default 900s; below the 960s step timeout). |
+| `AIOS_QUIET_HISTORY_AFTER_S` | When a user message arrives after this many seconds of silence, stop resending the tool calls and results that finished before it; the conversation text stays (default 0, off). |
+| `AIOS_QUIET_HISTORY_KEEP_TOOLS` | Comma-separated tool names whose most recent call is kept anyway, such as plan proposals. |
 | `AIOS_WORKER_CONCURRENCY` | Concurrent session steps per worker (default 4). |
 | `AIOS_TOOL_RESULT_MAX_CHARS` | Inline tool-result cap (default 200k); larger results spill to a readable attachment file with an inline stub. |
 | `AIOS_DEFAULT_SPEND_LIMIT_USD` | Default effective spend ceiling; the step's pre-flight admission latches errored on a subtree breach. |

@@ -29,6 +29,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from aios.config import get_settings
 from aios.harness._text import join_blocks
 from aios.harness.context import (
     OMISSION_MARKER_UPPER_BOUND_LOCAL,
@@ -668,6 +669,7 @@ async def compose_step_context(
             pool, events, session_id=session.id, account_id=account_id
         )
 
+    settings = get_settings()
     # Off the event loop (#1745 Part D): build_messages is pure CPU + file
     # I/O (no DB, no async — see its module docstring), so running it
     # inline on the loop thread blocks every other session's step for the
@@ -684,6 +686,8 @@ async def compose_step_context(
         in_flight_tool_call_ids=in_flight_tool_call_ids,
         tz_name=tz_name,
         omission=omission,
+        quiet_after=settings.quiet_history_after,
+        quiet_keep_tools=settings.quiet_history_keep_tools_set,
     )
 
     # Tail block lives *after* build_messages so its per-step mutations

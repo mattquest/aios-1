@@ -7,6 +7,7 @@ rather than touching ``os.environ`` directly.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -359,6 +360,18 @@ class Settings(BaseSettings):
         "Must stay strictly below the harness step timeout so job-level "
         "cancellation remains a final safety net instead of the normal model "
         "budget.",
+    )
+    quiet_history_after_s: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="When a user message arrives after at least this many seconds of "
+        "silence, stop resending the tool calls and results that finished before it. "
+        "The conversation text always stays. 0 disables it.",
+    )
+    quiet_history_keep_tools: str = Field(
+        default="",
+        description="Comma-separated tool names (without any ``mcp__<server>__`` "
+        "prefix) whose most recent call survives ``quiet_history_after_s``.",
     )
     github_clone_session_timeout_seconds: float = Field(
         default=30.0,
@@ -976,6 +989,15 @@ class Settings(BaseSettings):
 
     # ── observability ──────────────────────────────────────────────────────
     log_level: str = Field(default="INFO")
+
+    @property
+    def quiet_history_after(self) -> timedelta | None:
+        """``quiet_history_after_s`` as a duration, or ``None`` when disabled."""
+        return timedelta(seconds=self.quiet_history_after_s) if self.quiet_history_after_s else None
+
+    @property
+    def quiet_history_keep_tools_set(self) -> frozenset[str]:
+        return frozenset(t.strip() for t in self.quiet_history_keep_tools.split(",") if t.strip())
 
     @property
     def oauth_allow_insecure_host_set(self) -> frozenset[str]:
