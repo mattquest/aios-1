@@ -39,8 +39,9 @@ import json
 import os
 import threading
 from collections import OrderedDict
+from collections.abc import Set
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -50,6 +51,7 @@ from aios.harness.image_resize import (
     _blocking_downsample,
     is_oversize_image,
 )
+from aios.harness.quiet_history import QUIET_HISTORY_NOTE, shorten_quiet_history
 from aios.harness.vision import (
     INLINE_MAX_DIMENSION,
     INLINE_SIZE_CAP_BYTES,
@@ -1278,6 +1280,8 @@ def build_messages(
     in_flight_tool_call_ids: frozenset[str] = frozenset(),
     tz_name: str = "UTC",
     omission: WindowOmission | None = None,
+    quiet_after: timedelta | None = None,
+    quiet_keep_tools: Set[str] = frozenset(),
 ) -> ContextResult:
     """Assemble a chat-completions message list from pre-windowed events.
 
@@ -1297,7 +1301,16 @@ def build_messages(
     then injected as a user message right after the horizon-setting
     assistant. This placement preserves monotonicity — new events
     append after the injection rather than before it.
+
+    ``quiet_after`` drops finished tool traffic from before a silence at least
+    that long; see :func:`~aios.harness.quiet_history.shorten_quiet_history`.
     """
+    quiet_boundary: int | None = None
+    if quiet_after is not None:
+        events, quiet_boundary = shorten_quiet_history(
+            events, quiet_after=quiet_after, keep_tools=quiet_keep_tools
+        )
+
     # Index: tool_call_id → (data, seq).
     real_results: dict[str, dict[str, Any]] = {}
     real_result_seqs: dict[str, int] = {}
@@ -1373,6 +1386,8 @@ def build_messages(
             continue
         if e.kind != "message":
             continue
+        if e.seq == quiet_boundary:
+            messages.append({"role": "user", "content": QUIET_HISTORY_NOTE})
         # Quarantine backstop (#686): build_messages is a pure replay over
         # the immutable log, run on EVERY wake. A single event that makes the
         # render dispatch raise would brick the session permanently — the

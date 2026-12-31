@@ -105,6 +105,10 @@ class ModelCallDeadlineError(Exception):
         self.chunks_seen = chunks_seen
 
 
+class ModelStreamDroppedError(Exception):
+    """The connection broke after the provider had accepted a streaming request."""
+
+
 if TYPE_CHECKING:
     import asyncpg
 
@@ -962,6 +966,8 @@ async def stream_litellm(
                         chunks_seen=len(chunks),
                     ) from exc
                 raise
+            except litellm.exceptions.APIConnectionError as exc:
+                raise ModelStreamDroppedError(f"model stream dropped: {exc}") from exc
             except StopAsyncIteration:
                 break
             first = False

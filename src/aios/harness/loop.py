@@ -38,6 +38,7 @@ from aios.harness.completion import (
     LlmRequest,
     LlmResponse,
     ModelCallDeadlineError,
+    ModelStreamDroppedError,
     call_litellm,
     estimate_cost_usd,
     stream_litellm,
@@ -326,6 +327,68 @@ def _resolve_cost_microusd(
         log.warning("usage.model_cost_unmapped", model=model, session_id=session_id)
         return 0
     return round(effective_cost_usd * 1_000_000)
+
+
+def _was_dropped_mid_call(exc: BaseException) -> bool:
+    """True when the provider was working on the request as the call ended.
+
+    It bills for that work but never told us how much. A refused connection or
+    an HTTP error is not billed and stays out.
+    """
+    return isinstance(
+        exc,
+        TimeoutError
+        | litellm_exceptions.Timeout
+        | litellm_exceptions.MidStreamFallbackError
+        | ModelStreamDroppedError
+        | ModelCallDeadlineError
+        | asyncio.CancelledError,
+    )
+
+
+async def _record_failed_model_call(
+    pool: Any,
+    session_id: str,
+    exc: BaseException,
+    *,
+    start_event_id: str,
+    request: LlmRequest,
+    model: str,
+    account_id: str,
+) -> None:
+    """Close the model span of a failed call and charge it if it was dropped.
+
+    The estimate prices the whole prompt as uncached and counts no output, so
+    it stands in for both without inventing either. The span keeps it apart
+    from reported usage: ``model_usage`` stays empty and calibration skips
+    errored spans anyway.
+    """
+    estimated_usage: dict[str, int] | None = None
+    if _was_dropped_mid_call(exc):
+        prompt_tokens = await asyncio.to_thread(
+            approx_tokens, request.messages, tools=request.tools or []
+        )
+        estimated_usage = {"input_tokens": prompt_tokens}
+    await _append_model_request_error_span(
+        pool,
+        session_id,
+        start_event_id=start_event_id,
+        account_id=account_id,
+        provider_error=_provider_error_detail(exc),
+        estimated_usage=estimated_usage,
+    )
+    if estimated_usage is None:
+        return
+    await sessions_service.increment_usage(
+        pool,
+        session_id,
+        input_tokens=estimated_usage["input_tokens"],
+        output_tokens=0,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=0,
+        cost_microusd=_resolve_cost_microusd(model, estimated_usage, None, session_id=session_id),
+        account_id=account_id,
+    )
 
 
 async def _resolve_capability_model(pool: asyncpg.Pool[Any], model: str, *, account_id: str) -> str:
@@ -1503,6 +1566,19 @@ async def _run_session_step_body(
                 llm_response = outcome
             else:
                 llm_response = await _call_model()
+        except asyncio.CancelledError as exc:
+            # The user stopped the turn, or the step ran out of time. The tokens
+            # are spent either way.
+            await _record_failed_model_call(
+                pool,
+                session_id,
+                exc,
+                start_event_id=start_event.id,
+                request=llm_request,
+                model=agent.model,
+                account_id=account_id,
+            )
+            raise
         except ModelCallDeadlineError as exc:
             log.exception(
                 "step.model_call_deadline", session_id=session_id, chunks_seen=exc.chunks_seen
@@ -1519,12 +1595,14 @@ async def _run_session_step_body(
                     provider_error=_provider_error_detail(exc),
                 )
                 return _StepResult()
-            await _append_model_request_error_span(
+            await _record_failed_model_call(
                 pool,
                 session_id,
+                exc,
                 start_event_id=start_event.id,
+                request=llm_request,
+                model=agent.model,
                 account_id=account_id,
-                provider_error=_provider_error_detail(exc),
             )
             return _StepResult(
                 retry_delay=await _apply_retry_or_failure(pool, session_id, account_id=account_id)
@@ -1532,12 +1610,14 @@ async def _run_session_step_body(
         except Exception as exc:
             if _is_context_overflow(exc):
                 log.warning("step.model_context_overflow", session_id=session_id)
-                await _append_model_request_error_span(
+                await _record_failed_model_call(
                     pool,
                     session_id,
+                    exc,
                     start_event_id=start_event.id,
+                    request=llm_request,
+                    model=agent.model,
                     account_id=account_id,
-                    provider_error=_provider_error_detail(exc),
                 )
                 return _StepResult(
                     retry_delay=await _apply_context_overflow_retry(
@@ -1550,12 +1630,14 @@ async def _run_session_step_body(
                     session_id=session_id,
                     error_class=type(exc).__name__,
                 )
-                await _append_model_request_error_span(
+                await _record_failed_model_call(
                     pool,
                     session_id,
+                    exc,
                     start_event_id=start_event.id,
+                    request=llm_request,
+                    model=agent.model,
                     account_id=account_id,
-                    provider_error=_provider_error_detail(exc),
                 )
                 await _latch_errored_turn(
                     pool,
@@ -1566,12 +1648,14 @@ async def _run_session_step_body(
                 )
                 return _StepResult()  # no retry_delay → no defer_wake → session parks errored
             log.exception("step.litellm_failed", session_id=session_id)
-            await _append_model_request_error_span(
+            await _record_failed_model_call(
                 pool,
                 session_id,
+                exc,
                 start_event_id=start_event.id,
+                request=llm_request,
+                model=agent.model,
                 account_id=account_id,
-                provider_error=_provider_error_detail(exc),
             )
             return _StepResult(
                 retry_delay=await _apply_retry_or_failure(pool, session_id, account_id=account_id)
@@ -2275,6 +2359,7 @@ async def _append_model_request_error_span(
     start_event_id: str,
     account_id: str,
     provider_error: dict[str, Any] | None = None,
+    estimated_usage: dict[str, int] | None = None,
 ) -> None:
     payload: dict[str, Any] = {
         "event": "model_request_end",
@@ -2288,6 +2373,8 @@ async def _append_model_request_error_span(
     # from the DB — not by reconstructing the cause from span timings (#1442).
     if provider_error is not None:
         payload["provider_error"] = provider_error
+    if estimated_usage is not None:
+        payload["estimated_usage"] = estimated_usage
     await sessions_service.append_event(
         pool,
         session_id,
