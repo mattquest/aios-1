@@ -318,7 +318,9 @@ jobs:
   # ``fail-fast: false`` so one shard's failure doesn't abort the other.
   e2e:
     needs: detect
-    runs-on: ubuntu-latest
+    # Pinned: the sandbox image uses legacy iptables, whose kernel tables are
+    # missing on ubuntu-26.04, which ubuntu-latest now points to.
+    runs-on: ubuntu-24.04
 
     strategy:
       fail-fast: false

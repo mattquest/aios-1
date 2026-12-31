@@ -82,7 +82,10 @@ except (ImportError, AttributeError):  # pragma: no cover - litellm layout drift
 # is the safety net if both are bypassed somehow.
 _REQUEST_TIMEOUT_S = 300.0
 _STREAM_TTFT_TIMEOUT_S = 300.0
-_STREAM_INTER_CHUNK_TIMEOUT_S = 60.0
+# xAI delivers a streamed tool call as one whole chunk, so a healthy stream is
+# silent for as long as the model takes to write the arguments. A large call can
+# take over a minute, so this must stay well above that.
+_STREAM_INTER_CHUNK_TIMEOUT_S = 180.0
 
 
 class ModelCallDeadlineError(Exception):
