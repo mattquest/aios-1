@@ -75,6 +75,7 @@ from aios.logging import get_logger
 from aios.models.agents import (
     McpServerSpec,
     StepSurface,
+    resolve_mcp_enabled,
 )
 from aios.models.events import (
     ERRORED_LIFECYCLE_STATUS,
@@ -2156,13 +2157,15 @@ async def discover_session_mcp_tools(
             )
             continue
         tool_list, instructions = result
-        # Filter out ``cli``-only MCP tools — the model can't see them.
-        # Per-tool transport overrides via the agent's ``mcp_toolset``
-        # config (default_config / configs) are resolved via the shared
-        # ``effective_transport`` helper.
+        # Offer only what dispatch will run: a disabled or ``cli``-only tool
+        # classifies as ``MCP_BLOCKED`` (``tool_disposition``), so showing it
+        # would invite a call that is always refused.
         for td in tool_list:
             qualified = td.get("function", {}).get("name", "")
-            if effective_transport(qualified, agent.tools) == "cli":
+            if (
+                not resolve_mcp_enabled(qualified, agent.tools)
+                or effective_transport(qualified, agent.tools) == "cli"
+            ):
                 continue
             tools.append(td)
         if instructions:
