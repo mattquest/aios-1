@@ -252,6 +252,11 @@ _MODEL_TOKEN_CLASS_MAX = 8.0
 # this far under ``window_max``.
 _WINDOW_SAFETY_MARGIN = 0.30
 
+# How far past ``window_max`` a turn in progress may run before a snap may cut into
+# it. In the same budgeted tokens as the snap math, so the real prompt is
+# smaller still.
+_OPEN_TURN_CEILING = 1.5
+
 _model_token_ratio_cache: dict[tuple[str, float], tuple[float, dict[str, float]]] = {}
 
 
@@ -2525,6 +2530,40 @@ async def latest_window_drop(
     return int(drop or 0)
 
 
+async def open_turn_start(
+    conn: asyncpg.Connection[Any], session_id: str, *, account_id: str
+) -> int | None:
+    """Where the turn in progress begins, as a window drop boundary.
+
+    A turn is in progress once the model has called tools and not finished its
+    reply. It begins at the last finished reply (an assistant message that
+    calls no tools), which the request may answer ("yes, do that"). Returns 0
+    when no reply has finished yet, and None when no turn is in progress:
+    messages that pile up unanswered are ordinary history.
+    """
+    start: int | None = await conn.fetchval(
+        "SELECT COALESCE(prev.cumulative_tokens, 0) FROM ("
+        "  SELECT data->'tool_calls' AS calls FROM events "
+        "  WHERE session_id = $1 AND account_id = $2 AND kind = 'message' "
+        "  AND role = 'assistant' ORDER BY seq DESC LIMIT 1"
+        ") latest LEFT JOIN LATERAL ("
+        "  SELECT seq FROM events "
+        "  WHERE session_id = $1 AND account_id = $2 AND kind = 'message' "
+        "  AND role = 'assistant' "
+        "  AND COALESCE(data->'tool_calls', 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb) "
+        "  ORDER BY seq DESC LIMIT 1"
+        ") reply ON TRUE LEFT JOIN LATERAL ("
+        "  SELECT cumulative_tokens FROM events "
+        "  WHERE session_id = $1 AND account_id = $2 AND kind = 'message' "
+        "  AND seq < reply.seq ORDER BY seq DESC LIMIT 1"
+        ") prev ON TRUE "
+        "WHERE COALESCE(latest.calls, 'null'::jsonb) NOT IN ('null'::jsonb, '[]'::jsonb)",
+        session_id,
+        account_id,
+    )
+    return start
+
+
 async def read_windowed_events(
     conn: asyncpg.Connection[Any],
     session_id: str,
@@ -2534,6 +2573,7 @@ async def read_windowed_events(
     window_max: int,
     model: str,
     overhead_local: int | OverheadLocalSplit,
+    keep_open_turn: bool = True,
 ) -> WindowedEvents:
     """Read message events for the session's trailing context window.
 
@@ -2582,6 +2622,14 @@ async def read_windowed_events(
     conversation prefix. The last boundary is read back from the session's
     ``read_window_end`` spans (:func:`latest_window_drop`) and kept until the
     content after it no longer fits.
+
+    A snap never cuts into a turn in progress (:func:`open_turn_start`) while that
+    turn fits in ``_OPEN_TURN_CEILING`` times ``window_max``. One turn can read
+    and rewrite a whole plan, and a plain snap then dropped the request the
+    model was still working on. Past the ceiling the plain snap applies, so a
+    session that works for hours on one request stays bounded. An overflow
+    retry passes ``keep_open_turn=False``: the provider refused the prompt, so
+    it has to shrink.
 
     Falls back to :func:`read_message_events` (loading all events) when
     cumulative data is not available (pre-backfill sessions or rolling
@@ -2680,6 +2728,13 @@ async def read_windowed_events(
         retained_effective, window_min=events_window_min, window_max=events_window_max
     )
     drop = held + math.ceil(drop_effective / effective_ratio)
+
+    if keep_open_turn and drop > held:
+        turn_start = await queries.open_turn_start(conn, session_id, account_id=account_id)
+        if turn_start is not None:
+            turn_effective = (total - turn_start) * effective_ratio + overhead_effective
+            if turn_effective <= window_max * _OPEN_TURN_CEILING:
+                drop = max(held, min(drop, turn_start))
 
     # Never drop the entire window: the window must keep a non-empty tail.
     # Here ``events_window_min`` can clamp to 0 when overhead exceeds

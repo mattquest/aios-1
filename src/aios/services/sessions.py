@@ -2449,6 +2449,7 @@ async def read_windowed_events(
     window_max: int,
     model: str,
     overhead_local: Any,
+    keep_open_turn: bool = True,
 ) -> WindowedEvents:
     # ``overhead_local`` is opaquely forwarded (#1609): the caller passes a
     # ``PreludeOverheadSplit`` (or a legacy bare int); the windower normalizes.
@@ -2460,6 +2461,7 @@ async def read_windowed_events(
             window_max=window_max,
             model=model,
             overhead_local=overhead_local,
+            keep_open_turn=keep_open_turn,
             account_id=account_id,
         )
 
