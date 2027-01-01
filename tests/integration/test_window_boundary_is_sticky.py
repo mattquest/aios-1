@@ -170,22 +170,19 @@ async def test_a_long_turn_keeps_the_request_it_is_working_on(
         assert kept[1] not in texts(await step())
 
 
-async def test_an_overflow_retry_may_cut_the_open_turn(
+async def test_only_a_turn_in_progress_may_pass_the_window(
     pool_and_session: tuple[asyncpg.Pool[Any], str],
 ) -> None:
     pool, session_id = pool_and_session
     async with pool.acquire() as conn:
-        for _ in range(7):
+
+        async def message(data: dict[str, Any]) -> None:
             await queries.append_event(
-                conn,
-                account_id=_ACCOUNT,
-                session_id=session_id,
-                kind="message",
-                data={"role": "user", "content": "squat " * 1_000},
+                conn, account_id=_ACCOUNT, session_id=session_id, kind="message", data=data
             )
 
-        async def read(*, keep_open_turn: bool) -> WindowedEvents:
-            return await queries.read_windowed_events(
+        async def drop(*, keep_open_turn: bool = True) -> int:
+            window = await queries.read_windowed_events(
                 conn,
                 session_id,
                 account_id=_ACCOUNT,
@@ -195,6 +192,15 @@ async def test_an_overflow_retry_may_cut_the_open_turn(
                 overhead_local=0,
                 keep_open_turn=keep_open_turn,
             )
+            return window.drop
 
-        assert (await read(keep_open_turn=True)).drop == 0
-        assert (await read(keep_open_turn=False)).drop > 0
+        for _ in range(6):
+            await message({"role": "user", "content": "squat " * 1_000})
+        assert await drop() > 0, "unanswered messages alone are ordinary history"
+
+        function = {"name": "get_program", "arguments": "{}"}
+        call = {"id": "call_0", "type": "function", "function": function}
+        await message({"role": "assistant", "content": "", "tool_calls": [call]})
+        assert await drop() == 0
+        # The provider refused the prompt as too long, so the retry must cut.
+        assert await drop(keep_open_turn=False) > 0
