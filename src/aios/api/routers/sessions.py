@@ -570,27 +570,13 @@ async def interrupt(
     pool: PoolDep,
     account_id: AccountIdDep,
 ) -> Session:
-    """Interrupt a running session: cancel all in-flight work and record the
-    interrupt. Status is derived, so the session then reads ``idle`` if nothing
-    is owed, or ``active`` if a cancelled tool's result re-wakes a follow-up
-    step (strictly more honest than the old unconditional idle)."""
-    await service.append_event(
-        pool, session_id, "interrupt", {"reason": body.reason}, account_id=account_id
-    )
-    # Record the stop_reason only; ``status`` is derived. After cancelling
-    # in-flight work the session derives ``idle`` if nothing is owed, or
-    # ``active`` if a cancelled tool's result re-wakes a follow-up step — which
-    # is more honest than the old unconditional ``status='idle'`` write.
-    await service.set_session_stop_reason(
-        pool, session_id, {"type": "interrupt"}, account_id=account_id
-    )
-    await service.append_event(
-        pool,
-        session_id,
-        "lifecycle",
-        {"event": "interrupted", "status": "idle", "stop_reason": "interrupt"},
-        account_id=account_id,
-    )
+    """Interrupt a running session: cancel all in-flight work and end the turn.
+
+    Nothing logged before the interrupt, and no result of a tool call it cut
+    short, starts another step: the session stays idle until a new message or a
+    new approval arrives. The one exception is a session that still owes another
+    session, run or API caller a response, which carries on so it can answer."""
+    await service.interrupt_session(pool, session_id, reason=body.reason, account_id=account_id)
     await pool.execute("SELECT pg_notify($1, $2)", SESSION_INTERRUPT_CHANNEL, session_id)
     return await service.get_session(pool, session_id, account_id=account_id)
 

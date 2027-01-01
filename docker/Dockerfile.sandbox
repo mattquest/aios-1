@@ -37,7 +37,7 @@
 # is a fresh `docker exec`, so shell state does not persist across calls
 # (one-shot exec model, see aios_v1_decisions.md).
 
-FROM python:3.13-slim-bookworm
+FROM python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
 # Install standard tools. Keep this list small; aios is opinionated about
 # what lives in the sandbox.

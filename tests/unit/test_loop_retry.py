@@ -11,6 +11,7 @@ Covers three layers:
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -19,7 +20,7 @@ import httpx
 import litellm.exceptions as litellm_exceptions
 import pytest
 
-from aios.harness.completion import ModelCallDeadlineError
+from aios.harness.completion import ModelCallDeadlineError, ModelStreamDroppedError
 from aios.harness.loop import (
     _CONTEXT_OVERFLOW_SHRINK_BASE,
     _RETRY_BACKOFF_SECONDS,
@@ -297,6 +298,7 @@ def mock_step_dependencies() -> Any:
             increment_usage=increment_usage_mock,
             read_windowed_events=read_windowed_events_mock,
             session=session,
+            agent=agent,
         )
 
 
@@ -440,7 +442,6 @@ class TestRunSessionStepOnModelError:
         mock_step_dependencies.defer_wake.assert_awaited_once_with(
             ANY, "sess_x", cause="reschedule", delay_seconds=2, account_id=ANY
         )
-        mock_step_dependencies.increment_usage.assert_not_awaited()
         mock_step_dependencies.fail_all_open_requests.assert_not_awaited()
         span_payloads = [
             call.args[3]
@@ -453,12 +454,55 @@ class TestRunSessionStepOnModelError:
             "is_error": True,
             "model_usage": {},
             "cost_usd": None,
+            "estimated_usage": {"input_tokens": ANY},
             "provider_error": {
                 "exception_class": "ModelCallDeadlineError",
                 "http_status": None,
                 "message": "deadline",
             },
         } in span_payloads
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            TimeoutError(),
+            ModelStreamDroppedError("model stream dropped"),
+            ModelCallDeadlineError("deadline", usage={}, cost_usd=None, chunks_seen=0),
+        ],
+    )
+    async def test_a_dropped_call_is_charged_for_its_prompt(
+        self, mock_step_dependencies: Any, error: Exception
+    ) -> None:
+        mock_step_dependencies.stream_litellm.side_effect = error
+        mock_step_dependencies.agent.model = "xai/grok-4.6"
+        with (
+            patch("aios.harness.loop._count_consecutive_rescheduling", AsyncMock(return_value=0)),
+            patch("aios.harness.loop.approx_tokens", return_value=100_000),
+        ):
+            await run_session_step("sess_x")
+        charge = mock_step_dependencies.increment_usage.await_args.kwargs
+        assert charge["input_tokens"] == 100_000
+        assert charge["cost_microusd"] == 200_000
+
+    async def test_a_stopped_call_is_charged_and_stays_stopped(
+        self, mock_step_dependencies: Any
+    ) -> None:
+        mock_step_dependencies.stream_litellm.side_effect = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await run_session_step("sess_x")
+        mock_step_dependencies.increment_usage.assert_awaited_once()
+        mock_step_dependencies.defer_wake.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "cls", [litellm_exceptions.RateLimitError, litellm_exceptions.APIConnectionError]
+    )
+    async def test_a_refused_call_is_not_charged(
+        self, mock_step_dependencies: Any, cls: type[Exception]
+    ) -> None:
+        mock_step_dependencies.stream_litellm.side_effect = _make_litellm_error(cls)
+        with patch("aios.harness.loop._count_consecutive_rescheduling", AsyncMock(return_value=0)):
+            await run_session_step("sess_x")
+        mock_step_dependencies.increment_usage.assert_not_awaited()
 
 
 class TestIsTerminalModelError:

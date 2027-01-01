@@ -39,8 +39,9 @@ import json
 import os
 import threading
 from collections import OrderedDict
+from collections.abc import Set
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -50,6 +51,7 @@ from aios.harness.image_resize import (
     _blocking_downsample,
     is_oversize_image,
 )
+from aios.harness.quiet_history import QUIET_HISTORY_NOTE, shorten_quiet_history
 from aios.harness.vision import (
     INLINE_MAX_DIMENSION,
     INLINE_SIZE_CAP_BYTES,
@@ -307,6 +309,16 @@ def _render_ack_notice(data: dict[str, Any]) -> str:
     if event == "connector_message_edited":
         return f"[Your edit via {connector} landed.]"
     return f"[Your message via {connector} was delivered.]"
+
+
+# What the model reads where the user stopped it. Without this the stopped request
+# sits in the transcript as an unanswered message, and the model answers it along
+# with whatever the user says next.
+STOPPED_NOTE = (
+    "[The user stopped you here and no longer wants the reply you were working on. "
+    "Keep what they said in mind, but don't answer or finish that request unless "
+    "they ask for it again or tell you to continue.]"
+)
 
 
 # Notification markers truncate the source content to this many chars
@@ -1278,6 +1290,8 @@ def build_messages(
     in_flight_tool_call_ids: frozenset[str] = frozenset(),
     tz_name: str = "UTC",
     omission: WindowOmission | None = None,
+    quiet_after: timedelta | None = None,
+    quiet_keep_tools: Set[str] = frozenset(),
 ) -> ContextResult:
     """Assemble a chat-completions message list from pre-windowed events.
 
@@ -1297,7 +1311,16 @@ def build_messages(
     then injected as a user message right after the horizon-setting
     assistant. This placement preserves monotonicity — new events
     append after the injection rather than before it.
+
+    ``quiet_after`` drops finished tool traffic from before a silence at least
+    that long; see :func:`~aios.harness.quiet_history.shorten_quiet_history`.
     """
+    quiet_boundary: int | None = None
+    if quiet_after is not None:
+        events, quiet_boundary = shorten_quiet_history(
+            events, quiet_after=quiet_after, keep_tools=quiet_keep_tools
+        )
+
     # Index: tool_call_id → (data, seq).
     real_results: dict[str, dict[str, Any]] = {}
     real_result_seqs: dict[str, int] = {}
@@ -1333,8 +1356,8 @@ def build_messages(
     # Current reasoning models reject a trailing assistant turn as an unsupported
     # prefill ("the conversation must end with a user message"), and the inference
     # gate fires for it anyway (it's genuinely unreacted). So defer a user message
-    # in the window ``last_asst_rt < seq < last_asst_seq`` to the tail (flushed
-    # after the walk). Only the LAST assistant can strand the tail — a user blind
+    # in the window ``last_asst_rt < seq < last_asst_seq`` until just after
+    # that assistant. Only the LAST assistant can strand the tail — a user blind
     # to an earlier assistant is followed by a later one that reacted, so it never
     # ends the list.
     last_asst_seq, last_asst_rt = asst_list[-1] if asst_list else (0, 0)
@@ -1347,12 +1370,19 @@ def build_messages(
     max_stimulus_seq: int = 0
 
     for e in events:
-        # Durable-session-sandbox FS-loss notices (§5.9): the only non-message
-        # events that render. Append-only at this seq position (monotonic) and
-        # NOT stimulus-bearing — deliberately does not touch max_stimulus_seq,
+        # Model-visible lifecycle notices: the only non-message events that
+        # render. Append-only at this seq position (monotonic) and NOT
+        # stimulus-bearing — deliberately does not touch max_stimulus_seq,
         # so a GC/reset append never advances ``reacting_to`` or wakes the
         # session; the model reads the notice at its next genuine wake.
         if e.kind == "lifecycle" and e.data.get("event") in MODEL_VISIBLE_LIFECYCLE_EVENTS:
+            if e.data.get("event") == "interrupted":
+                # Behind a deferred user message when there is one: the stop
+                # covers that message too.
+                if e.data.get("cut_short"):
+                    note = {"role": "user", "content": STOPPED_NOTE}
+                    (deferred_user_tail or messages).append(note)
+                continue
             # Dispatch on the lifecycle kind: FS-loss notices keep their
             # renderer; ``connector_delivery_failed`` (#1261) routes to its own.
             # Both are NON-stimulus-bearing here — the delivery-failure wake is
@@ -1373,6 +1403,8 @@ def build_messages(
             continue
         if e.kind != "message":
             continue
+        if e.seq == quiet_boundary:
+            messages.append({"role": "user", "content": QUIET_HISTORY_NOTE})
         # Quarantine backstop (#686): build_messages is a pure replay over
         # the immutable log, run on EVERY wake. A single event that makes the
         # render dispatch raise would brick the session permanently — the
@@ -1399,7 +1431,7 @@ def build_messages(
                 )
                 max_stimulus_seq = max(max_stimulus_seq, e.seq)
                 if last_asst_rt < e.seq < last_asst_seq:
-                    # Blind to the last assistant — defer to the tail (below) so
+                    # Blind to the last assistant — defer past it (below) so
                     # the context can't end on that assistant turn.
                     deferred_user_tail.append(msg)
                 else:
@@ -1524,12 +1556,12 @@ def build_messages(
             messages.append(_quarantine_placeholder(e.seq))
             max_stimulus_seq = max(max_stimulus_seq, e.seq)
 
-    # Flush deferred blind-spot USER messages at the tail (see the window above):
-    # they now follow the assistant turn that never saw them, so the context ends
-    # on a user turn — the faithful chronology, since that turn's context never
-    # contained them — and no accidental prefill is sent. (max_stimulus_seq was
-    # already advanced for each at collection time, since max is order-independent.)
-    messages.extend(deferred_user_tail)
+        # Flush the deferred blind-spot USER messages (see the window above) right
+        # after the turn that never saw them, and so before anything newer. The
+        # context then ends on a user turn and no accidental prefill is sent.
+        if e.seq == last_asst_seq:
+            messages.extend(deferred_user_tail)
+            deferred_user_tail.clear()
 
     # Prune dangling messages at the start of the window.  DB-level
     # windowing can cut in the middle of an assistant+tool_result group,
@@ -1575,6 +1607,13 @@ def build_messages(
     stripped = [
         _strip_to_spec(m, target_supports_thinking=target_supports_thinking) for m in messages
     ]
+    # A session can change company mid-chat. Signed thinking belongs to the Claude
+    # model that wrote it; another provider can't read it and may refuse the
+    # unknown field.
+    if "claude" not in (model or "").lower():
+        for m in stripped:
+            if m.pop("thinking_blocks", None) is not None:
+                m.pop("reasoning_content", None)
     # Drop degenerate empty assistant turns (no content, no tool_calls, no
     # thinking) before replay. They carry zero information, and replaying them
     # teaches literal-minded models — claude-fable-5 in particular — to imitate

@@ -3010,7 +3010,7 @@
           "sessions"
         ],
         "summary": "Interrupt",
-        "description": "Interrupt a running session: cancel all in-flight work and record the\ninterrupt. Status is derived, so the session then reads ``idle`` if nothing\nis owed, or ``active`` if a cancelled tool's result re-wakes a follow-up\nstep (strictly more honest than the old unconditional idle).",
+        "description": "Interrupt a running session: cancel all in-flight work and end the turn.\n\nNothing logged before the interrupt, and no result of a tool call it cut\nshort, starts another step: the session stays idle until a new message or a\nnew approval arrives. The one exception is a session that still owes another\nsession, run or API caller a response, which carries on so it can answer.",
         "operationId": "interrupt_session",
         "parameters": [
           {

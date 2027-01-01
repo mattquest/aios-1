@@ -48,7 +48,7 @@ litellm.modify_params = True
 # LiteLLM's Anthropic adapter silently DROPS a requested ``thinking`` param
 # whenever the last tool-calling assistant message in the replayed history
 # lacks ``thinking_blocks`` (guard for upstream issue #18926; still present
-# as of litellm 1.91.1 — before removing this patch on an upgrade, confirm
+# as of litellm 1.115.1 — before removing this patch on an upgrade, confirm
 # ``last_assistant_with_tool_calls_has_no_thinking_blocks`` is no longer
 # consulted in ``litellm.llms.anthropic.chat.transformation``). The guard is
 # over-broad: Anthropic accepts a thinking-enabled request against a
@@ -75,6 +75,55 @@ try:  # defensive: private module path, may move across litellm versions
 except (ImportError, AttributeError):  # pragma: no cover - litellm layout drift
     pass
 
+# LiteLLM downloads its price list at start-up and falls back to the copy inside
+# the package when that fails. The packaged copy predates these models, and a
+# model without prices is recorded as free, which would blind every spending
+# limit. Prices: platform.claude.com/docs/en/about-claude/pricing, 2026-12-31.
+_CLAUDE_PRICES_PER_MILLION = {
+    # model: (input, output, cache read, 5-minute cache write, 1-hour cache write)
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10, 2.50, 4.00),
+    "claude-opus-5-6": (4.0, 20.0, 0.20, 5.00, 8.00),
+}
+# An unlisted Claude model is charged like this one instead of nothing.
+_UNLISTED_CLAUDE_PRICED_AS = "claude-opus-5-6"
+
+
+def register_missing_claude_prices() -> None:
+    """Add the prices above for models LiteLLM's loaded list doesn't have."""
+    for name, (
+        input_,
+        output,
+        cache_read,
+        cache_write,
+        cache_write_1h,
+    ) in _CLAUDE_PRICES_PER_MILLION.items():
+        if name in litellm.model_cost:
+            continue
+        litellm.register_model(
+            {
+                name: {
+                    "litellm_provider": "anthropic",
+                    "mode": "chat",
+                    "input_cost_per_token": input_ / 1_000_000,
+                    "output_cost_per_token": output / 1_000_000,
+                    "cache_read_input_token_cost": cache_read / 1_000_000,
+                    "cache_creation_input_token_cost": cache_write / 1_000_000,
+                    "cache_creation_input_token_cost_above_1hr": cache_write_1h / 1_000_000,
+                    "max_input_tokens": 1_000_000,
+                    "max_output_tokens": 128_000,
+                    "supports_adaptive_thinking": True,
+                    "supports_function_calling": True,
+                    "supports_output_config": True,
+                    "supports_prompt_caching": True,
+                    "supports_reasoning": True,
+                    "supports_vision": True,
+                }
+            }
+        )
+
+
+register_missing_claude_prices()
+
 # Default per-call bounds. Kept here so they're visible at the wrapper boundary
 # rather than buried in defaults that drift between LiteLLM versions. Agents
 # can override either via ``litellm_extra``; the spread happens after these
@@ -82,7 +131,10 @@ except (ImportError, AttributeError):  # pragma: no cover - litellm layout drift
 # is the safety net if both are bypassed somehow.
 _REQUEST_TIMEOUT_S = 300.0
 _STREAM_TTFT_TIMEOUT_S = 300.0
-_STREAM_INTER_CHUNK_TIMEOUT_S = 60.0
+# xAI delivers a streamed tool call as one whole chunk, so a healthy stream is
+# silent for as long as the model takes to write the arguments. A large call can
+# take over a minute, so this must stay well above that.
+_STREAM_INTER_CHUNK_TIMEOUT_S = 180.0
 
 
 class ModelCallDeadlineError(Exception):
@@ -100,6 +152,10 @@ class ModelCallDeadlineError(Exception):
         self.usage = usage
         self.cost_usd = cost_usd
         self.chunks_seen = chunks_seen
+
+
+class ModelStreamDroppedError(Exception):
+    """The connection broke after the provider had accepted a streaming request."""
 
 
 if TYPE_CHECKING:
@@ -277,7 +333,10 @@ def _normalize_message(msg: dict[str, Any]) -> dict[str, Any]:
     return msg
 
 
-_CACHE_CONTROL = {"type": "ephemeral"}
+# One hour, not the default five minutes: someone resting between sets or training
+# between questions comes back after more than five. Writing costs 2x the input
+# price instead of 1.25x, a miss costs the whole prompt again.
+_CACHE_CONTROL = {"type": "ephemeral", "ttl": "1h"}
 
 
 def _set_content_block_cache(msg: dict[str, Any]) -> None:
@@ -621,9 +680,20 @@ def estimate_cost_usd(model: str, usage: dict[str, int]) -> float | None:
             total_tokens=usage.get("input_tokens", 0) + usage.get("output_tokens", 0),
             prompt_tokens_details={
                 "cached_tokens": usage.get("cache_read_input_tokens", 0),
+                # Every breakpoint we place asks for an hour (_CACHE_CONTROL).
+                "cache_creation_token_details": {
+                    "ephemeral_1h_input_tokens": usage.get("cache_creation_input_tokens", 0)
+                },
             },
             cache_creation_input_tokens=usage.get("cache_creation_input_tokens", 0),
         )
+        name = model.removeprefix("anthropic/")
+        if (
+            name.startswith("claude-")
+            and name not in litellm.model_cost
+            and model not in litellm.model_cost
+        ):
+            model = _UNLISTED_CLAUDE_PRICED_AS
         prompt_cost, completion_cost = litellm.cost_per_token(
             model=model, usage_object=usage_object
         )
@@ -959,6 +1029,8 @@ async def stream_litellm(
                         chunks_seen=len(chunks),
                     ) from exc
                 raise
+            except litellm.exceptions.APIConnectionError as exc:
+                raise ModelStreamDroppedError(f"model stream dropped: {exc}") from exc
             except StopAsyncIteration:
                 break
             first = False

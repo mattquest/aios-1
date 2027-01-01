@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import copy
-from typing import Any
+from typing import Any, cast
 
 from litellm import token_counter
 from mcp.types import Tool
@@ -148,7 +148,9 @@ class TestMakeFunctionToolIntegration:
         assert envelope["function"]["description"] == "Update an agent"
         assert "type" not in envelope["function"]["parameters"]["properties"]["tools"]
 
-        count = token_counter(messages=[{"role": "user", "content": "hi"}], tools=[envelope])
+        count = token_counter(
+            messages=[{"role": "user", "content": "hi"}], tools=[cast(Any, envelope)]
+        )
         assert count > 0
 
     def test_make_function_tool_handles_none_description(self) -> None:

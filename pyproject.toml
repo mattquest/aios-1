@@ -42,7 +42,7 @@ dependencies = [
     # <1.92: 1.92.0 dropped the pure-python wheel (manylinux-only native
     # build; no macOS wheel, sdist needs a Rust toolchain). 1.91.3 clears
     # the proxy-code criticals flagged by grype (fixed <1.84 / <1.83.10).
-    "litellm>=1.91.3,<1.92",
+    "litellm>=1.115.1,<1.116",
     # MCP client + server reflection. Cap <2 because SDK v2 is a breaking
     # rearchitecture and maintainers advise pinning v1 consumers below it.
     "mcp>=1.20,<2",

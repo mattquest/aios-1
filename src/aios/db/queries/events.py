@@ -17,6 +17,7 @@ from typing import Any, Final, NamedTuple, Protocol, runtime_checkable
 import asyncpg
 
 from aios.db import queries
+from aios.db.queries import open_request_anti_join
 from aios.db.queries.connections import _session_bound_to_connection_predicate
 from aios.errors import (
     NotFoundError,
@@ -250,6 +251,11 @@ _MODEL_TOKEN_CLASS_MAX = 8.0
 # this factor before the snap math, so the *real* sent prompt sits at least
 # this far under ``window_max``.
 _WINDOW_SAFETY_MARGIN = 0.30
+
+# How far past ``window_max`` a turn in progress may run before a snap may cut into
+# it. In the same budgeted tokens as the snap math, so the real prompt is
+# smaller still.
+_OPEN_TURN_CEILING = 1.5
 
 _model_token_ratio_cache: dict[tuple[str, float], tuple[float, dict[str, float]]] = {}
 
@@ -1295,6 +1301,62 @@ async def tool_error_counts_since_last_user(
     return int(row["pair_count"]), int(row["tool_count"]), int(row["turn_count"])
 
 
+# A session that owes another one an answer keeps going after an interrupt: its
+# caller is parked until the response lands, and only another turn can write one.
+# Stopping such a session for good is what a cancel marker is for.
+OWES_RESPONSE_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM events req WHERE "
+    + open_request_anti_join(sid="$1", acct="$2", awaited_only=True, floor_bounded=True)
+    + ")"
+)
+
+# Did the user stop the turn that asked for tool call ``$3``? True when an
+# ``interrupt`` landed after the step that emitted the call began, and nobody has
+# approved the call since (a fresh approval is fresh intent, #746/#1756). Anchored
+# on the step rather than on the assistant message because a step can still write
+# its message in the moment between the interrupt and its own cancellation.
+#
+# This reads the log, not how the task ended, so every way such a call can close
+# gives the same answer: cancelled, finished just as the user stopped, or repaired
+# as a ghost after a crash. A call cancelled by a worker restart is not stopped.
+_CALL_WAS_STOPPED_SQL = f"""
+    WITH asked AS (
+        SELECT seq FROM events
+         WHERE session_id = $1
+           AND account_id = $2
+           AND kind = 'message'
+           AND data->>'role' = 'assistant'
+           AND data ? 'tool_calls'
+           AND data->'tool_calls' @> jsonb_build_array(jsonb_build_object('id', $3::text))
+         ORDER BY seq DESC LIMIT 1
+    ), began AS (
+        SELECT COALESCE(
+            (SELECT s.seq FROM events s
+              WHERE s.session_id = $1
+                AND s.kind = 'span'
+                AND s.data->>'event' = 'step_start'
+                AND s.seq < asked.seq
+              ORDER BY s.seq DESC LIMIT 1),
+            asked.seq) AS seq
+          FROM asked
+    )
+    SELECT EXISTS (
+        SELECT 1 FROM events i
+         WHERE i.session_id = $1
+           AND i.seq > (SELECT seq FROM began)
+           AND i.kind = 'interrupt'
+           AND NOT EXISTS (
+               SELECT 1 FROM events ok
+                WHERE ok.session_id = $1
+                  AND ok.kind = 'lifecycle'
+                  AND ok.data->>'event' = 'tool_confirmed'
+                  AND ok.data->>'result' = 'allow'
+                  AND ok.data->>'tool_call_id' = $3
+                  AND ok.seq > i.seq)
+    ) AND NOT ({OWES_RESPONSE_SQL})
+"""
+
+
 async def append_event(
     conn: asyncpg.Connection[Any],
     *,
@@ -1372,10 +1434,13 @@ async def append_event(
     # (the error latch) — an unreacted tool result keeps the session active, but
     # must NOT clear an error. See ``_SESSION_ACTIVE_EXPR``.
     #
-    # Every tool result is a stimulus: the session wakes and the model gets a
-    # turn to react to any tool completion (including a ``signal_send`` delivery
+    # A tool result is a stimulus: the session wakes and the model gets a turn
+    # to react to any tool completion (including a ``signal_send`` delivery
     # ack), restoring the standard agentic loop (tool call → result → continue).
+    # The one exception is a call the user stopped, decided under the row lock
+    # below (``_CALL_WAS_STOPPED_SQL``).
     is_stimulus = kind == "message" and role != "assistant"
+    is_interrupt = kind == "interrupt"
     # ``is_errored_lifecycle_event`` reads the SAME constant the error latch
     # writes (``harness/loop.py:_latch_errored_turn``). The read is off the JSONB
     # ``data`` (type ``Any``), which cannot bind to the write literal — see the
@@ -1399,6 +1464,11 @@ async def append_event(
     # session to idle (breaks the litellm/harness-error retry loop — the
     # session must stay active so the sweep re-picks it). Reaction is tracked by
     # assistant ``reacting_to``, never by turn boundaries.
+    #
+    # An ``interrupt`` is the exception: the user no longer wants a reaction to
+    # anything logged so far, so it moves the watermark to its own seq. Without
+    # that, the message whose answer was stopped is still unreacted and the next
+    # sweep answers it anyway.
     reacting_to_seq = int(data.get("reacting_to") or 0) if is_assistant_message else 0
 
     # ── Pre-transaction compute (issue #862, #991) ────────────────────────
@@ -1440,6 +1510,15 @@ async def append_event(
             chan_candidate = resolved_tool_channel
 
     async with conn.transaction():
+        if kind == "message" and role == "tool":
+            # Lock first, so an interrupt is either visible here or sequenced
+            # after this result (and then covers it through the watermark).
+            await conn.execute("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE", session_id)
+            is_stimulus = not await conn.fetchval(
+                _CALL_WAS_STOPPED_SQL, session_id, account_id, data.get("tool_call_id")
+            )
+        elif is_interrupt:
+            is_interrupt = not await conn.fetchval(OWES_RESPONSE_SQL, session_id, account_id)
         seq_row = await conn.fetchrow(
             "UPDATE sessions "
             "SET last_event_seq = last_event_seq + 1, "
@@ -1452,6 +1531,7 @@ async def append_event(
             "    last_reacted_seq = CASE "
             "        WHEN $7 THEN GREATEST(last_reacted_seq, "
             "            CASE WHEN $6 > 0 THEN $6 ELSE last_event_seq + 1 END) "
+            "        WHEN $10 THEN last_event_seq + 1 "
             "        ELSE last_reacted_seq END, "
             # ``channels`` (issue #1742): maintain the session's channel set
             # on the SAME row-locked UPDATE that allocates the seq — zero
@@ -1480,6 +1560,7 @@ async def append_event(
             is_assistant_message,
             is_stimulus,
             chan_candidate,
+            is_interrupt,
         )
         if seq_row is None:
             # Treat archived as "session no longer exists for write purposes."
@@ -2430,6 +2511,59 @@ async def _retained_class_mass(
     return out
 
 
+async def latest_window_drop(
+    conn: asyncpg.Connection[Any], session_id: str, *, account_id: str
+) -> int:
+    """The boundary the session's last window read used, or 0 if it has none.
+
+    Walks ``(session_id, seq)`` backward; every step stamps one, so the newest
+    is a few rows from the end.
+    """
+    drop = await conn.fetchval(
+        "SELECT (data->>'window_drop')::bigint FROM events "
+        "WHERE session_id = $1 AND account_id = $2 AND kind = 'span' "
+        "AND data->>'event' = 'read_window_end' AND data ? 'window_drop' "
+        "ORDER BY seq DESC LIMIT 1",
+        session_id,
+        account_id,
+    )
+    return int(drop or 0)
+
+
+async def open_turn_start(
+    conn: asyncpg.Connection[Any], session_id: str, *, account_id: str
+) -> int | None:
+    """Where the turn in progress begins, as a window drop boundary.
+
+    A turn is in progress once the model has called tools and not finished its
+    reply. It begins at the last finished reply (an assistant message that
+    calls no tools), which the request may answer ("yes, do that"). Returns 0
+    when no reply has finished yet, and None when no turn is in progress:
+    messages that pile up unanswered are ordinary history.
+    """
+    start: int | None = await conn.fetchval(
+        "SELECT COALESCE(prev.cumulative_tokens, 0) FROM ("
+        "  SELECT data->'tool_calls' AS calls FROM events "
+        "  WHERE session_id = $1 AND account_id = $2 AND kind = 'message' "
+        "  AND role = 'assistant' ORDER BY seq DESC LIMIT 1"
+        ") latest LEFT JOIN LATERAL ("
+        "  SELECT seq FROM events "
+        "  WHERE session_id = $1 AND account_id = $2 AND kind = 'message' "
+        "  AND role = 'assistant' "
+        "  AND COALESCE(data->'tool_calls', 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb) "
+        "  ORDER BY seq DESC LIMIT 1"
+        ") reply ON TRUE LEFT JOIN LATERAL ("
+        "  SELECT cumulative_tokens FROM events "
+        "  WHERE session_id = $1 AND account_id = $2 AND kind = 'message' "
+        "  AND seq < reply.seq ORDER BY seq DESC LIMIT 1"
+        ") prev ON TRUE "
+        "WHERE COALESCE(latest.calls, 'null'::jsonb) NOT IN ('null'::jsonb, '[]'::jsonb)",
+        session_id,
+        account_id,
+    )
+    return start
+
+
 async def read_windowed_events(
     conn: asyncpg.Connection[Any],
     session_id: str,
@@ -2439,6 +2573,7 @@ async def read_windowed_events(
     window_max: int,
     model: str,
     overhead_local: int | OverheadLocalSplit,
+    keep_open_turn: bool = True,
 ) -> WindowedEvents:
     """Read message events for the session's trailing context window.
 
@@ -2479,6 +2614,22 @@ async def read_windowed_events(
     standard-error bucketing, so mature calibrations do not drift on every
     new sample.  Early calibrations are coarse by design and converge as
     the sample count grows.
+
+    The boundary itself never moves back. ``R`` shifts from call to call with
+    the fit and with the session's own mix of content, so a boundary recomputed
+    from scratch each time moved both ways: dropped history came back and left
+    again between calls seconds apart, and every move re-billed the whole
+    conversation prefix. The last boundary is read back from the session's
+    ``read_window_end`` spans (:func:`latest_window_drop`) and kept until the
+    content after it no longer fits.
+
+    A snap never cuts into a turn in progress (:func:`open_turn_start`) while that
+    turn fits in ``_OPEN_TURN_CEILING`` times ``window_max``. One turn can read
+    and rewrite a whole plan, and a plain snap then dropped the request the
+    model was still working on. Past the ceiling the plain snap applies, so a
+    session that works for hours on one request stays bounded. An overflow
+    retry passes ``keep_open_turn=False``: the provider refused the prompt, so
+    it has to shrink.
 
     Falls back to :func:`read_message_events` (loading all events) when
     cumulative data is not available (pre-backfill sessions or rolling
@@ -2555,8 +2706,10 @@ async def read_windowed_events(
             f"exceeds window_max ({window_max}); no budget remains for events"
         )
 
-    total_effective = round(total * effective_ratio)
-    if total_effective <= events_window_max:
+    held = await queries.latest_window_drop(conn, session_id, account_id=account_id)
+    held = max(0, min(held, total - 1))
+    retained_effective = round((total - held) * effective_ratio)
+    if held == 0 and retained_effective <= events_window_max:
         return WindowedEvents(
             events=await queries.read_windowed_context_events(
                 conn, session_id, account_id=account_id
@@ -2572,17 +2725,16 @@ async def read_windowed_events(
     # ``window_max`` even when ratio error would otherwise leave one
     # message straddling the boundary.
     drop_effective = tokens_to_drop(
-        total_effective, window_min=events_window_min, window_max=events_window_max
+        retained_effective, window_min=events_window_min, window_max=events_window_max
     )
-    if drop_effective == 0:
-        return WindowedEvents(
-            events=await queries.read_windowed_context_events(
-                conn, session_id, account_id=account_id
-            ),
-            omission=None,
-        )
+    drop = held + math.ceil(drop_effective / effective_ratio)
 
-    drop = math.ceil(drop_effective / effective_ratio)
+    if keep_open_turn and drop > held:
+        turn_start = await queries.open_turn_start(conn, session_id, account_id=account_id)
+        if turn_start is not None:
+            turn_effective = (total - turn_start) * effective_ratio + overhead_effective
+            if turn_effective <= window_max * _OPEN_TURN_CEILING:
+                drop = max(held, min(drop, turn_start))
 
     # Never drop the entire window: the window must keep a non-empty tail.
     # Here ``events_window_min`` can clamp to 0 when overhead exceeds
@@ -2626,7 +2778,7 @@ async def read_windowed_events(
     )
     if boundary_row is None:
         # Nothing omitted.
-        return WindowedEvents(events=events, omission=None)
+        return WindowedEvents(events=events, omission=None, drop=drop)
 
     omitted_messages = boundary_row["cumulative_messages"]
     if omitted_messages is None:
@@ -2657,7 +2809,7 @@ async def read_windowed_events(
         account_id,
     )
     omission = WindowOmission(began_at=began_at, omitted_messages=omitted_messages)
-    return WindowedEvents(events=events, omission=omission)
+    return WindowedEvents(events=events, omission=omission, drop=drop)
 
 
 async def find_latest_model_workflow_park(

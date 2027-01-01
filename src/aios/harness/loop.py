@@ -38,6 +38,7 @@ from aios.harness.completion import (
     LlmRequest,
     LlmResponse,
     ModelCallDeadlineError,
+    ModelStreamDroppedError,
     call_litellm,
     estimate_cost_usd,
     stream_litellm,
@@ -74,6 +75,7 @@ from aios.logging import get_logger
 from aios.models.agents import (
     McpServerSpec,
     StepSurface,
+    resolve_mcp_enabled,
 )
 from aios.models.events import (
     ERRORED_LIFECYCLE_STATUS,
@@ -326,6 +328,68 @@ def _resolve_cost_microusd(
         log.warning("usage.model_cost_unmapped", model=model, session_id=session_id)
         return 0
     return round(effective_cost_usd * 1_000_000)
+
+
+def _was_dropped_mid_call(exc: BaseException) -> bool:
+    """True when the provider was working on the request as the call ended.
+
+    It bills for that work but never told us how much. A refused connection or
+    an HTTP error is not billed and stays out.
+    """
+    return isinstance(
+        exc,
+        TimeoutError
+        | litellm_exceptions.Timeout
+        | litellm_exceptions.MidStreamFallbackError
+        | ModelStreamDroppedError
+        | ModelCallDeadlineError
+        | asyncio.CancelledError,
+    )
+
+
+async def _record_failed_model_call(
+    pool: Any,
+    session_id: str,
+    exc: BaseException,
+    *,
+    start_event_id: str,
+    request: LlmRequest,
+    model: str,
+    account_id: str,
+) -> None:
+    """Close the model span of a failed call and charge it if it was dropped.
+
+    The estimate prices the whole prompt as uncached and counts no output, so
+    it stands in for both without inventing either. The span keeps it apart
+    from reported usage: ``model_usage`` stays empty and calibration skips
+    errored spans anyway.
+    """
+    estimated_usage: dict[str, int] | None = None
+    if _was_dropped_mid_call(exc):
+        prompt_tokens = await asyncio.to_thread(
+            approx_tokens, request.messages, tools=request.tools or []
+        )
+        estimated_usage = {"input_tokens": prompt_tokens}
+    await _append_model_request_error_span(
+        pool,
+        session_id,
+        start_event_id=start_event_id,
+        account_id=account_id,
+        provider_error=_provider_error_detail(exc),
+        estimated_usage=estimated_usage,
+    )
+    if estimated_usage is None:
+        return
+    await sessions_service.increment_usage(
+        pool,
+        session_id,
+        input_tokens=estimated_usage["input_tokens"],
+        output_tokens=0,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=0,
+        cost_microusd=_resolve_cost_microusd(model, estimated_usage, None, session_id=session_id),
+        account_id=account_id,
+    )
 
 
 async def _resolve_capability_model(pool: asyncpg.Pool[Any], model: str, *, account_id: str) -> str:
@@ -732,8 +796,7 @@ async def run_session_step(
         # interrupt-listener reconnect re-drive (``worker._run_interrupt_listener``)
         # compares it against the interrupt's seq so a re-drive of an OLDER,
         # outage-window interrupt can never cancel a step that began AFTER that
-        # interrupt (a legitimate post-interrupt follow-up step, documented
-        # re-wake semantics at ``routers/sessions.py:553-556``).
+        # interrupt (one answering a message sent after it).
         inflight_tool_registry.register_step(
             session_id, current_task, start_seq=getattr(step_start, "seq", None)
         )
@@ -1082,6 +1145,7 @@ async def _run_session_step_body(
             window_max=request_window_max,
             model=capability_model,
             overhead_local=prelude_overhead_local(prelude),
+            keep_open_turn=not adaptive_context_retry,
             account_id=account_id,
         )
     except Exception:
@@ -1109,6 +1173,9 @@ async def _run_session_step_body(
             "event_count_read": len(events),
             "request_window_max": request_window_max,
             "configured_window_max": agent.window_max,
+            # Where the next read starts. An overflow retry squeezes history
+            # out for one attempt only, so it doesn't move the boundary.
+            **({} if adaptive_context_retry else {"window_drop": windowed.drop}),
         },
         account_id=account_id,
     )
@@ -1208,9 +1275,16 @@ async def _run_session_step_body(
 
     messages = step_ctx.messages
     tools = step_ctx.tools
+    params = agent.litellm_extra or None
+    # The names the model may call this step; narrower than ``tools`` when a
+    # message turned them off.
+    callable_tools = tools
     user_tool_mode = _latest_user_tool_mode(events)
-    if user_tool_mode == "none":
-        tools = []
+    if user_tool_mode == "none" and tools:
+        # Tools open the provider's cached prefix. Leaving them out would
+        # re-bill the whole prompt for a "thanks"; forbidding calls keeps it.
+        callable_tools = []
+        params = {**(params or {}), "tool_choice": "none"}
         log.info(
             "step.user_tools_attenuated",
             session_id=session_id,
@@ -1219,7 +1293,8 @@ async def _run_session_step_body(
     tool_rounds = _tool_rounds_since_last_user(messages)
     if tool_rounds >= _MAX_TOOL_ROUNDS_PER_USER_TURN:
         messages = _force_conversational_recovery(messages)
-        tools = []
+        tools = callable_tools = []
+        params = agent.litellm_extra or None
         log.warning(
             "step.tool_round_budget_exhausted",
             session_id=session_id,
@@ -1256,7 +1331,7 @@ async def _run_session_step_body(
     llm_request = LlmRequest(
         messages=messages,
         tools=tools if tools else None,
-        params=agent.litellm_extra or None,
+        params=params,
         session_id=session_id,
     )
 
@@ -1503,6 +1578,19 @@ async def _run_session_step_body(
                 llm_response = outcome
             else:
                 llm_response = await _call_model()
+        except asyncio.CancelledError as exc:
+            # The user stopped the turn, or the step ran out of time. The tokens
+            # are spent either way.
+            await _record_failed_model_call(
+                pool,
+                session_id,
+                exc,
+                start_event_id=start_event.id,
+                request=llm_request,
+                model=agent.model,
+                account_id=account_id,
+            )
+            raise
         except ModelCallDeadlineError as exc:
             log.exception(
                 "step.model_call_deadline", session_id=session_id, chunks_seen=exc.chunks_seen
@@ -1519,12 +1607,14 @@ async def _run_session_step_body(
                     provider_error=_provider_error_detail(exc),
                 )
                 return _StepResult()
-            await _append_model_request_error_span(
+            await _record_failed_model_call(
                 pool,
                 session_id,
+                exc,
                 start_event_id=start_event.id,
+                request=llm_request,
+                model=agent.model,
                 account_id=account_id,
-                provider_error=_provider_error_detail(exc),
             )
             return _StepResult(
                 retry_delay=await _apply_retry_or_failure(pool, session_id, account_id=account_id)
@@ -1532,12 +1622,14 @@ async def _run_session_step_body(
         except Exception as exc:
             if _is_context_overflow(exc):
                 log.warning("step.model_context_overflow", session_id=session_id)
-                await _append_model_request_error_span(
+                await _record_failed_model_call(
                     pool,
                     session_id,
+                    exc,
                     start_event_id=start_event.id,
+                    request=llm_request,
+                    model=agent.model,
                     account_id=account_id,
-                    provider_error=_provider_error_detail(exc),
                 )
                 return _StepResult(
                     retry_delay=await _apply_context_overflow_retry(
@@ -1550,12 +1642,14 @@ async def _run_session_step_body(
                     session_id=session_id,
                     error_class=type(exc).__name__,
                 )
-                await _append_model_request_error_span(
+                await _record_failed_model_call(
                     pool,
                     session_id,
+                    exc,
                     start_event_id=start_event.id,
+                    request=llm_request,
+                    model=agent.model,
                     account_id=account_id,
-                    provider_error=_provider_error_detail(exc),
                 )
                 await _latch_errored_turn(
                     pool,
@@ -1566,12 +1660,14 @@ async def _run_session_step_body(
                 )
                 return _StepResult()  # no retry_delay → no defer_wake → session parks errored
             log.exception("step.litellm_failed", session_id=session_id)
-            await _append_model_request_error_span(
+            await _record_failed_model_call(
                 pool,
                 session_id,
+                exc,
                 start_event_id=start_event.id,
+                request=llm_request,
+                model=agent.model,
                 account_id=account_id,
-                provider_error=_provider_error_detail(exc),
             )
             return _StepResult(
                 retry_delay=await _apply_retry_or_failure(pool, session_id, account_id=account_id)
@@ -1746,14 +1842,14 @@ async def _run_session_step_body(
     if tool_calls:
         # ── harness invariant (#1773 defect 2): the callable set ≡ the offered set ──
         #
-        # ``tools`` (== ``step_ctx.tools``, above) is the FROZEN array actually sent
-        # with THIS inference call — the model may only invoke a name present in it.
+        # ``callable_tools`` is the FROZEN array actually sent with THIS inference
+        # call, or empty when the call forbade tools — the model may only invoke a name present in it.
         # A call naming anything else (unknown to the registry entirely, or
         # registered-but-not-offered this step, e.g. ``return``/``error`` after the
         # request that opened them closed) is REJECTED with a visible, typed tool
         # error, never routed to a handler. Per-call granularity: an offered call in
         # the same turn as an unoffered one still dispatches normally.
-        offered_names = {(t.get("function") or {}).get("name") for t in tools}
+        offered_names = {(t.get("function") or {}).get("name") for t in callable_tools}
         offered_calls = [tc for tc in tool_calls if _tc_name(tc) in offered_names]
         unoffered_calls = [tc for tc in tool_calls if _tc_name(tc) not in offered_names]
 
@@ -2073,13 +2169,15 @@ async def discover_session_mcp_tools(
             )
             continue
         tool_list, instructions = result
-        # Filter out ``cli``-only MCP tools — the model can't see them.
-        # Per-tool transport overrides via the agent's ``mcp_toolset``
-        # config (default_config / configs) are resolved via the shared
-        # ``effective_transport`` helper.
+        # Offer only what dispatch will run: a disabled or ``cli``-only tool
+        # classifies as ``MCP_BLOCKED`` (``tool_disposition``), so showing it
+        # would invite a call that is always refused.
         for td in tool_list:
             qualified = td.get("function", {}).get("name", "")
-            if effective_transport(qualified, agent.tools) == "cli":
+            if (
+                not resolve_mcp_enabled(qualified, agent.tools)
+                or effective_transport(qualified, agent.tools) == "cli"
+            ):
                 continue
             tools.append(td)
         if instructions:
@@ -2155,9 +2253,8 @@ async def _dispatch_confirmed_tools(
     cancelled arm) instead of being returned for launch, so the call closes
     and the sweep stops re-waking. A FRESH confirmation issued after the
     interrupt has a higher seq than the interrupt and is unaffected — it
-    dispatches normally, preserving both the documented post-interrupt
-    re-wake semantics and the #746 "fresh confirm of an old proposal is
-    fresh intent" rule.
+    dispatches normally, preserving the #746 "fresh confirm of an old
+    proposal is fresh intent" rule.
     """
     dispatchable = await sessions_service.list_confirmed_unresolved_tool_calls(
         pool, session_id, account_id=account_id
@@ -2275,6 +2372,7 @@ async def _append_model_request_error_span(
     start_event_id: str,
     account_id: str,
     provider_error: dict[str, Any] | None = None,
+    estimated_usage: dict[str, int] | None = None,
 ) -> None:
     payload: dict[str, Any] = {
         "event": "model_request_end",
@@ -2288,6 +2386,8 @@ async def _append_model_request_error_span(
     # from the DB — not by reconstructing the cause from span timings (#1442).
     if provider_error is not None:
         payload["provider_error"] = provider_error
+    if estimated_usage is not None:
+        payload["estimated_usage"] = estimated_usage
     await sessions_service.append_event(
         pool,
         session_id,

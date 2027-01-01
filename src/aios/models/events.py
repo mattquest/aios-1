@@ -61,6 +61,9 @@ MODEL_VISIBLE_LIFECYCLE_EVENTS: frozenset[str] = frozenset(
         # so core stays transport-agnostic.
         "connector_message_delivered",
         "connector_message_edited",
+        # The user pressed Stop (``services.sessions.interrupt_session``). Renders
+        # only when ``data["cut_short"]`` says there was something to stop.
+        "interrupted",
     }
 )
 

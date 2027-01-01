@@ -1121,6 +1121,22 @@ class TestThinkingBlockPreservation:
         ).messages
         assert msgs[1]["reasoning_content"] == "deep thoughts about hi"
 
+    def test_claude_thinking_stays_behind_when_the_chat_moves_to_another_company(self) -> None:
+        events = [
+            _evt(1, "user", content="hi"),
+            _evt(2, "assistant", content="from claude"),
+            _evt(3, "user", content="more"),
+            _evt(4, "assistant", content="from grok"),
+        ]
+        events[1].data["thinking_blocks"] = [
+            {"type": "thinking", "thinking": "signed", "signature": "abc"}
+        ]
+        events[1].data["reasoning_content"] = "signed"
+        events[3].data["reasoning_content"] = "grok thoughts"
+        msgs = build_messages(events, system_prompt=None, model="xai/grok-4.6").messages
+        assert msgs[1] == {"role": "assistant", "content": "from claude"}
+        assert msgs[3]["reasoning_content"] == "grok thoughts"
+
     def test_thinking_blocks_stripped_for_non_thinking_target(self) -> None:
         events = [
             _evt(1, "user", content="hi"),

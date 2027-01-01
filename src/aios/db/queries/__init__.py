@@ -488,6 +488,7 @@ from .environments import (  # noqa: E402
     update_environment,
 )
 from .events import (  # noqa: E402
+    OWES_RESPONSE_SQL,
     _clear_model_token_ratio_cache,
     _derive_is_error,
     _derive_sender_name,
@@ -512,6 +513,7 @@ from .events import (  # noqa: E402
     get_event,
     get_session_event_stats,
     is_session_bound_to_connection,
+    latest_window_drop,
     list_confirmed_unresolved_tool_calls,
     list_pending_calls_for_connector,
     list_pending_calls_for_session_and_connection,
@@ -519,6 +521,7 @@ from .events import (  # noqa: E402
     list_unresolved_tool_calls_batch,
     lookup_tool_name_by_call_id,
     model_token_class_ratios,
+    open_turn_start,
     precompute_event_append,
     read_events,
     read_message_events,
@@ -663,6 +666,7 @@ from .sessions import (  # noqa: E402
     list_attachment_paths_for_sessions,
     list_sessions,
     lock_active_session_for_update,
+    lock_session_for_interrupt,
     lock_writable_session_for_update,
     read_request_response,
     read_session_watermarks,
@@ -765,6 +769,7 @@ from .vaults import (  # noqa: E402
 )
 
 __all__ = [
+    "OWES_RESPONSE_SQL",
     "_SESSION_ACTIVE_EXPR",
     "_SESSION_ERRORED_EXPR",
     "_SESSION_STATUS_EXPR",
@@ -975,6 +980,7 @@ __all__ = [
     "insert_vault_credential",
     "is_session_bound_to_connection",
     "is_session_focal_locked",
+    "latest_window_drop",
     "list_account_keys",
     "list_account_triggers",
     "list_active_memory_paths_and_content",
@@ -1025,6 +1031,7 @@ __all__ = [
     "lock_active_session_for_update",
     "lock_and_cancel_queued_account_jobs",
     "lock_oauth_credential_for_refresh",
+    "lock_session_for_interrupt",
     "lock_writable_session_for_update",
     "lookup_account_by_key_hash",
     "lookup_chat_session",
@@ -1037,6 +1044,7 @@ __all__ = [
     "notify_management_call_dispatch",
     "notify_management_call_result",
     "open_request_anti_join",
+    "open_turn_start",
     "outcome_from_jsonb",
     "outcome_to_jsonb",
     "precompute_event_append",

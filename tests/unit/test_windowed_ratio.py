@@ -91,6 +91,10 @@ class _FakeConn:
         self.omission_calls: list[tuple[Any, ...]] = []
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
+        if "window_drop" in sql:
+            return None  # No earlier read: the boundary starts at 0.
+        if "LEFT JOIN LATERAL" in sql:
+            return None  # No turn is in progress.
         if "SELECT created_at FROM events" in sql:
             # ``began_at`` O(1) seek — present iff there is an omitted message.
             row = self.omission_row

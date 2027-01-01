@@ -151,6 +151,15 @@ async def test_stream_litellm_raises_timeout_on_stalled_stream(
     assert resp.aclose_count == 1
 
 
+def test_silence_limit_leaves_room_for_a_whole_tool_call() -> None:
+    """xAI sends a tool call as one chunk, so writing a large one is silent.
+
+    60 s dropped healthy calls. The limit must stay under the request timeout,
+    or a dead stream would never be caught by this guard.
+    """
+    assert 120.0 <= completion._STREAM_INTER_CHUNK_TIMEOUT_S < completion._REQUEST_TIMEOUT_S
+
+
 @pytest.mark.asyncio
 async def test_stream_litellm_raises_deadline_with_salvaged_usage(
     monkeypatch: pytest.MonkeyPatch,
@@ -567,3 +576,28 @@ async def test_stream_litellm_closes_stream_on_normal_drain(
         ("SELECT pg_notify($1, $2)", "events_sess_test", '{"delta": "lo"}'),
     ]
     assert resp.aclose_count == 1
+
+
+async def test_stream_litellm_names_a_connection_lost_mid_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The provider had accepted the request, so the caller must be able to
+    tell this from a refused connection, which is never billed."""
+    lost = litellm.exceptions.APIConnectionError(
+        message="reset", llm_provider="xai", model="grok-4.6"
+    )
+
+    async def fake_acompletion(**kwargs: object) -> _RecordingResponse:
+        return _RecordingResponse([_make_chunk("hello")], raise_after=lost)
+
+    monkeypatch.setattr(litellm, "acompletion", fake_acompletion)
+
+    with pytest.raises(completion.ModelStreamDroppedError):
+        await completion.stream_litellm(
+            completion.LlmRequest(
+                messages=[{"role": "user", "content": "ping"}],
+                session_id="sess_test",
+            ),
+            model="xai/grok-4.6",
+            pool=_StubPool(),
+        )
