@@ -320,6 +320,7 @@ _DB_HELPER_SYMBOLS = frozenset(
         "queries.lock_active_session_for_update",
         "queries.lock_and_cancel_queued_account_jobs",
         "queries.lock_oauth_credential_for_refresh",
+        "queries.lock_session_for_interrupt",
         "queries.lock_writable_session_for_update",
         "queries.lookup_account_by_key_hash",
         "queries.lookup_chat_session",
