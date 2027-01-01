@@ -311,6 +311,16 @@ def _render_ack_notice(data: dict[str, Any]) -> str:
     return f"[Your message via {connector} was delivered.]"
 
 
+# What the model reads where the user stopped it. Without this the stopped request
+# sits in the transcript as an unanswered message, and the model answers it along
+# with whatever the user says next.
+STOPPED_NOTE = (
+    "[The user stopped you here and no longer wants the reply you were working on. "
+    "Keep what they said in mind, but don't answer or finish that request unless "
+    "they ask for it again or tell you to continue.]"
+)
+
+
 # Notification markers truncate the source content to this many chars
 # (plus an ellipsis when truncated) so a busy non-focal channel
 # contributes O(tens-of-tokens) per inbound to the context — cheap
@@ -1346,8 +1356,8 @@ def build_messages(
     # Current reasoning models reject a trailing assistant turn as an unsupported
     # prefill ("the conversation must end with a user message"), and the inference
     # gate fires for it anyway (it's genuinely unreacted). So defer a user message
-    # in the window ``last_asst_rt < seq < last_asst_seq`` to the tail (flushed
-    # after the walk). Only the LAST assistant can strand the tail — a user blind
+    # in the window ``last_asst_rt < seq < last_asst_seq`` until just after
+    # that assistant. Only the LAST assistant can strand the tail — a user blind
     # to an earlier assistant is followed by a later one that reacted, so it never
     # ends the list.
     last_asst_seq, last_asst_rt = asst_list[-1] if asst_list else (0, 0)
@@ -1360,12 +1370,19 @@ def build_messages(
     max_stimulus_seq: int = 0
 
     for e in events:
-        # Durable-session-sandbox FS-loss notices (§5.9): the only non-message
-        # events that render. Append-only at this seq position (monotonic) and
-        # NOT stimulus-bearing — deliberately does not touch max_stimulus_seq,
+        # Model-visible lifecycle notices: the only non-message events that
+        # render. Append-only at this seq position (monotonic) and NOT
+        # stimulus-bearing — deliberately does not touch max_stimulus_seq,
         # so a GC/reset append never advances ``reacting_to`` or wakes the
         # session; the model reads the notice at its next genuine wake.
         if e.kind == "lifecycle" and e.data.get("event") in MODEL_VISIBLE_LIFECYCLE_EVENTS:
+            if e.data.get("event") == "interrupted":
+                # Behind a deferred user message when there is one: the stop
+                # covers that message too.
+                if e.data.get("cut_short"):
+                    note = {"role": "user", "content": STOPPED_NOTE}
+                    (deferred_user_tail or messages).append(note)
+                continue
             # Dispatch on the lifecycle kind: FS-loss notices keep their
             # renderer; ``connector_delivery_failed`` (#1261) routes to its own.
             # Both are NON-stimulus-bearing here — the delivery-failure wake is
@@ -1414,7 +1431,7 @@ def build_messages(
                 )
                 max_stimulus_seq = max(max_stimulus_seq, e.seq)
                 if last_asst_rt < e.seq < last_asst_seq:
-                    # Blind to the last assistant — defer to the tail (below) so
+                    # Blind to the last assistant — defer past it (below) so
                     # the context can't end on that assistant turn.
                     deferred_user_tail.append(msg)
                 else:
@@ -1539,12 +1556,12 @@ def build_messages(
             messages.append(_quarantine_placeholder(e.seq))
             max_stimulus_seq = max(max_stimulus_seq, e.seq)
 
-    # Flush deferred blind-spot USER messages at the tail (see the window above):
-    # they now follow the assistant turn that never saw them, so the context ends
-    # on a user turn — the faithful chronology, since that turn's context never
-    # contained them — and no accidental prefill is sent. (max_stimulus_seq was
-    # already advanced for each at collection time, since max is order-independent.)
-    messages.extend(deferred_user_tail)
+        # Flush the deferred blind-spot USER messages (see the window above) right
+        # after the turn that never saw them, and so before anything newer. The
+        # context then ends on a user turn and no accidental prefill is sent.
+        if e.seq == last_asst_seq:
+            messages.extend(deferred_user_tail)
+            deferred_user_tail.clear()
 
     # Prune dangling messages at the start of the window.  DB-level
     # windowing can cut in the middle of an assistant+tool_result group,

@@ -20,6 +20,7 @@ import litellm
 import pytest
 
 from aios.db import queries
+from aios.harness.context import STOPPED_NOTE
 from aios.services import agents as agents_service
 from aios.services import sessions as sessions_service
 from tests.conftest import needs_docker
@@ -302,3 +303,4 @@ async def test_a_stopped_chat_still_reads_as_a_valid_one(
     for said in ("How heavy today?", "And tomorrow?", "And Friday?", "And Sunday?"):
         assert said in last
     assert last.count("cancelled") == 2
+    assert last.count(json.dumps(STOPPED_NOTE)[1:-1]) == 3

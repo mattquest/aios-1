@@ -9,11 +9,13 @@ session stays quiet until somebody speaks.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
 
 from aios.api.routers.sessions import interrupt
+from aios.harness.context import STOPPED_NOTE
 from aios.models.agents import ToolSpec
 from aios.models.sessions import SessionInterruptRequest
 from aios.services import sessions as sessions_service
@@ -56,6 +58,18 @@ async def assert_quiet(harness: Harness, session_id: str) -> None:
     assert len(harness.model_calls) == calls
 
 
+def seen_by_model(harness: Harness) -> str:
+    """What the last model call was shown, in order, as one text."""
+    return json.dumps(harness.model_calls[-1]["messages"])
+
+
+def assert_marked_between(text: str, before: str, after: str) -> None:
+    """Exactly one stop note, and it sits between the two."""
+    note = json.dumps(STOPPED_NOTE)[1:-1]
+    assert text.count(note) == 1
+    assert text.index(before) < text.index(note) < text.index(after)
+
+
 class SlowTool:
     """A lookup that runs until it is released or cancelled."""
 
@@ -94,6 +108,7 @@ async def test_stop_during_a_lookup_ends_the_turn(harness: Harness) -> None:
     assert last_assistant_content(events) == "Hi again."
     assert all(result for _, result in paired_calls(events))
     assert (await harness.session(session.id)).status == "idle"
+    assert_marked_between(seen_by_model(harness), "cancelled", "Never mind, hello")
 
 
 async def test_stop_covers_a_lookup_that_had_already_finished(harness: Harness) -> None:
@@ -137,6 +152,7 @@ async def test_stop_while_the_model_is_answering_ends_the_turn(
     await harness.inject_message(session.id, "Never mind, hello")
     await gated.run_released_step(session.id)
     assert last_assistant_content(await harness.events(session.id)) == "Hi again."
+    assert_marked_between(seen_by_model(harness), "What's on?", "Never mind, hello")
 
 
 async def test_a_lookup_that_finishes_as_stop_lands_stays_quiet(harness: Harness) -> None:
@@ -187,6 +203,7 @@ async def test_a_message_sent_right_after_stop_is_answered(harness: Harness) -> 
     harness._inflight_tool_registry.cancel_session(session.id)
     await harness.run_until_idle(session.id)
     assert last_assistant_content(await harness.events(session.id)) == "Hi again."
+    assert_marked_between(seen_by_model(harness), "What's on?", "Never mind, hello")
 
 
 async def test_stop_after_the_worker_died_stays_quiet(harness: Harness) -> None:
@@ -272,3 +289,34 @@ async def test_a_session_that_owes_another_an_answer_carries_on(harness: Harness
 
     await stop(harness, session.id)
     assert session.id in await harness.sessions_needing_inference(session.id)
+
+    # The caller still wants it, so the model isn't told otherwise.
+    harness.script_model([assistant("Carrying on.")])
+    await harness.run_step(session.id)
+    assert STOPPED_NOTE not in seen_by_model(harness)
+
+
+async def test_stop_with_nothing_to_stop_leaves_no_mark(harness: Harness) -> None:
+    """Pressed just after the answer was finished, or twice."""
+    tool = SlowTool(harness)
+    harness.script_model(
+        [
+            assistant("All done."),
+            assistant(tool_calls=[tool_call("lookup", {})]),
+            assistant("Hi again."),
+        ]
+    )
+    session = await harness.start("What's on?")
+    await harness.run_until_idle(session.id)
+    await stop(harness, session.id)
+
+    await harness.inject_message(session.id, "And tomorrow?")
+    await harness.run_step(session.id)
+    await tool.wait_started()
+    assert STOPPED_NOTE not in seen_by_model(harness)
+    await stop(harness, session.id)
+    await stop(harness, session.id)
+
+    await harness.inject_message(session.id, "Never mind, hello")
+    await harness.run_until_idle(session.id)
+    assert_marked_between(seen_by_model(harness), "And tomorrow?", "Never mind, hello")

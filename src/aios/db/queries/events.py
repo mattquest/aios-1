@@ -1299,7 +1299,7 @@ async def tool_error_counts_since_last_user(
 # A session that owes another one an answer keeps going after an interrupt: its
 # caller is parked until the response lands, and only another turn can write one.
 # Stopping such a session for good is what a cancel marker is for.
-_OWES_RESPONSE_SQL = (
+OWES_RESPONSE_SQL = (
     "SELECT EXISTS (SELECT 1 FROM events req WHERE "
     + open_request_anti_join(sid="$1", acct="$2", awaited_only=True, floor_bounded=True)
     + ")"
@@ -1348,7 +1348,7 @@ _CALL_WAS_STOPPED_SQL = f"""
                   AND ok.data->>'result' = 'allow'
                   AND ok.data->>'tool_call_id' = $3
                   AND ok.seq > i.seq)
-    ) AND NOT ({_OWES_RESPONSE_SQL})
+    ) AND NOT ({OWES_RESPONSE_SQL})
 """
 
 
@@ -1513,7 +1513,7 @@ async def append_event(
                 _CALL_WAS_STOPPED_SQL, session_id, account_id, data.get("tool_call_id")
             )
         elif is_interrupt:
-            is_interrupt = not await conn.fetchval(_OWES_RESPONSE_SQL, session_id, account_id)
+            is_interrupt = not await conn.fetchval(OWES_RESPONSE_SQL, session_id, account_id)
         seq_row = await conn.fetchrow(
             "UPDATE sessions "
             "SET last_event_seq = last_event_seq + 1, "

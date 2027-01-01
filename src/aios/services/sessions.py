@@ -2464,6 +2464,44 @@ async def read_windowed_events(
         )
 
 
+async def interrupt_session(
+    pool: asyncpg.Pool[Any], session_id: str, *, reason: str | None, account_id: str
+) -> None:
+    """Record that the user stopped the session.
+
+    One transaction, so no message can land between the two events: the
+    ``interrupted`` one marks the spot for the model (``context.STOPPED_NOTE``),
+    and a message sent after the stop must come after that mark.
+    """
+    async with pool.acquire() as conn, conn.transaction():
+        cut_short = await queries.lock_session_for_interrupt(
+            conn, session_id, account_id=account_id
+        )
+        await queries.append_event(
+            conn,
+            session_id=session_id,
+            kind="interrupt",
+            data={"reason": reason},
+            account_id=account_id,
+        )
+        # ``status`` is derived; the interrupt above is what settles it.
+        await queries.set_session_stop_reason(
+            conn, session_id, {"type": "interrupt"}, account_id=account_id
+        )
+        await queries.append_event(
+            conn,
+            session_id=session_id,
+            kind="lifecycle",
+            data={
+                "event": "interrupted",
+                "status": "idle",
+                "stop_reason": "interrupt",
+                "cut_short": cut_short,
+            },
+            account_id=account_id,
+        )
+
+
 async def set_session_stop_reason(
     pool: asyncpg.Pool[Any],
     session_id: str,

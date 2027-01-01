@@ -488,6 +488,7 @@ from .environments import (  # noqa: E402
     update_environment,
 )
 from .events import (  # noqa: E402
+    OWES_RESPONSE_SQL,
     _clear_model_token_ratio_cache,
     _derive_is_error,
     _derive_sender_name,
@@ -663,6 +664,7 @@ from .sessions import (  # noqa: E402
     list_attachment_paths_for_sessions,
     list_sessions,
     lock_active_session_for_update,
+    lock_session_for_interrupt,
     lock_writable_session_for_update,
     read_request_response,
     read_session_watermarks,
@@ -765,6 +767,7 @@ from .vaults import (  # noqa: E402
 )
 
 __all__ = [
+    "OWES_RESPONSE_SQL",
     "_SESSION_ACTIVE_EXPR",
     "_SESSION_ERRORED_EXPR",
     "_SESSION_STATUS_EXPR",
@@ -1025,6 +1028,7 @@ __all__ = [
     "lock_active_session_for_update",
     "lock_and_cancel_queued_account_jobs",
     "lock_oauth_credential_for_refresh",
+    "lock_session_for_interrupt",
     "lock_writable_session_for_update",
     "lookup_account_by_key_hash",
     "lookup_chat_session",
