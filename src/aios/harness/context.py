@@ -1590,6 +1590,13 @@ def build_messages(
     stripped = [
         _strip_to_spec(m, target_supports_thinking=target_supports_thinking) for m in messages
     ]
+    # A session can change company mid-chat. Signed thinking belongs to the Claude
+    # model that wrote it; another provider can't read it and may refuse the
+    # unknown field.
+    if "claude" not in (model or "").lower():
+        for m in stripped:
+            if m.pop("thinking_blocks", None) is not None:
+                m.pop("reasoning_content", None)
     # Drop degenerate empty assistant turns (no content, no tool_calls, no
     # thinking) before replay. They carry zero information, and replaying them
     # teaches literal-minded models — claude-fable-5 in particular — to imitate

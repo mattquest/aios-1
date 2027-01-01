@@ -67,12 +67,12 @@ def test_manifest_floors_declared() -> None:
     reqs = _direct_requirements()
 
     litellm = reqs["litellm"]
-    assert not litellm.specifier.contains("1.91.2", prereleases=True), (
-        "litellm floor must exclude <1.91.3 (known proxy-code criticals)"
-    )
-    assert litellm.specifier.contains("1.91.3", prereleases=True)
-    assert not litellm.specifier.contains("1.92.0", prereleases=True), (
-        "litellm must stay below 1.92 until portable wheels return"
+    # 1.91.x stores a streamed Claude thinking block with its text doubled, and
+    # carries known proxy-code criticals.
+    assert not litellm.specifier.contains("1.91.3", prereleases=True)
+    assert litellm.specifier.contains("1.115.1", prereleases=True)
+    assert not litellm.specifier.contains("1.116.0", prereleases=True), (
+        "litellm ships provider changes in minor releases; raise the cap on purpose"
     )
 
     h11 = reqs["h11"]

@@ -48,7 +48,7 @@ litellm.modify_params = True
 # LiteLLM's Anthropic adapter silently DROPS a requested ``thinking`` param
 # whenever the last tool-calling assistant message in the replayed history
 # lacks ``thinking_blocks`` (guard for upstream issue #18926; still present
-# as of litellm 1.91.1 — before removing this patch on an upgrade, confirm
+# as of litellm 1.115.1 — before removing this patch on an upgrade, confirm
 # ``last_assistant_with_tool_calls_has_no_thinking_blocks`` is no longer
 # consulted in ``litellm.llms.anthropic.chat.transformation``). The guard is
 # over-broad: Anthropic accepts a thinking-enabled request against a
@@ -74,6 +74,48 @@ try:  # defensive: private module path, may move across litellm versions
     )
 except (ImportError, AttributeError):  # pragma: no cover - litellm layout drift
     pass
+
+# LiteLLM downloads its price list at start-up and falls back to the copy inside
+# the package when that fails. The packaged copy predates these models, and a
+# model without prices is recorded as free, which would blind every spending
+# limit. Prices: platform.claude.com/docs/en/about-claude/pricing, 2026-12-31.
+_CLAUDE_PRICES_PER_MILLION = {
+    # model: (input, output, cache read, cache write)
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10, 2.50),
+    "claude-opus-5-6": (4.0, 20.0, 0.20, 5.00),
+}
+# An unlisted Claude model is charged like this one instead of nothing.
+_UNLISTED_CLAUDE_PRICED_AS = "claude-opus-5-6"
+
+
+def register_missing_claude_prices() -> None:
+    """Add the prices above for models LiteLLM's loaded list doesn't have."""
+    for name, (input_, output, cache_read, cache_write) in _CLAUDE_PRICES_PER_MILLION.items():
+        if name in litellm.model_cost:
+            continue
+        litellm.register_model(
+            {
+                name: {
+                    "litellm_provider": "anthropic",
+                    "mode": "chat",
+                    "input_cost_per_token": input_ / 1_000_000,
+                    "output_cost_per_token": output / 1_000_000,
+                    "cache_read_input_token_cost": cache_read / 1_000_000,
+                    "cache_creation_input_token_cost": cache_write / 1_000_000,
+                    "max_input_tokens": 1_000_000,
+                    "max_output_tokens": 128_000,
+                    "supports_adaptive_thinking": True,
+                    "supports_function_calling": True,
+                    "supports_output_config": True,
+                    "supports_prompt_caching": True,
+                    "supports_reasoning": True,
+                    "supports_vision": True,
+                }
+            }
+        )
+
+
+register_missing_claude_prices()
 
 # Default per-call bounds. Kept here so they're visible at the wrapper boundary
 # rather than buried in defaults that drift between LiteLLM versions. Agents
@@ -631,6 +673,13 @@ def estimate_cost_usd(model: str, usage: dict[str, int]) -> float | None:
             },
             cache_creation_input_tokens=usage.get("cache_creation_input_tokens", 0),
         )
+        name = model.removeprefix("anthropic/")
+        if (
+            name.startswith("claude-")
+            and name not in litellm.model_cost
+            and model not in litellm.model_cost
+        ):
+            model = _UNLISTED_CLAUDE_PRICED_AS
         prompt_cost, completion_cost = litellm.cost_per_token(
             model=model, usage_object=usage_object
         )
