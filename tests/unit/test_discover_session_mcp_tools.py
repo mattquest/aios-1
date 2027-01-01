@@ -15,7 +15,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from aios.models.agents import AgentBinding, McpServerSpec, StepSurface, ToolSpec
+from aios.models.agents import (
+    AgentBinding,
+    McpServerSpec,
+    McpToolConfig,
+    McpToolsetConfig,
+    StepSurface,
+    ToolSpec,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +52,10 @@ def _agent(
         preempt_policy="wait",
         binding=AgentBinding(agent_id="agt_1", version=3),
     )
+
+
+def _tool(name: str) -> dict[str, Any]:
+    return {"type": "function", "function": {"name": name, "parameters": {}}}
 
 
 class TestDiscoverSessionMcpTools:
@@ -84,7 +95,7 @@ class TestDiscoverSessionMcpTools:
             name: str,
             **_kwargs: Any,
         ) -> tuple[list[dict[str, Any]], str | None]:
-            return [{"name": f"mcp__{name}__t", "url": url}], None
+            return [_tool(f"mcp__{name}__t")], None
 
         with (
             patch("aios.mcp.client.resolve_auth_for_target_url", new_callable=AsyncMock) as resolve,
@@ -97,8 +108,70 @@ class TestDiscoverSessionMcpTools:
                 agent=agent,
                 account_id="acc_test_stub",
             )
-        names = {t["name"] for t in tools}
+        names = {t["function"]["name"] for t in tools}
         assert names == {"mcp__gh__t"}
+
+    @pytest.mark.parametrize(
+        ("default_config", "configs", "offered"),
+        [
+            pytest.param(
+                None,
+                [McpToolConfig(name="write", enabled=False)],
+                {"mcp__gh__read", "mcp__gh__search"},
+                id="one-tool-off",
+            ),
+            pytest.param(
+                McpToolsetConfig(enabled=False),
+                [McpToolConfig(name="read")],
+                {"mcp__gh__read"},
+                id="all-off-but-one",
+            ),
+            pytest.param(McpToolsetConfig(enabled=False), None, set(), id="all-off"),
+        ],
+    )
+    async def test_disabled_tool_is_not_offered(
+        self,
+        default_config: McpToolsetConfig | None,
+        configs: list[McpToolConfig] | None,
+        offered: set[str],
+    ) -> None:
+        """Dispatch refuses a disabled tool, so the model must not see it."""
+        from aios.harness.loop import _classify_tool_call, discover_session_mcp_tools
+
+        server = McpServerSpec(name="gh", url="https://mcp.github")
+        agent = _agent(
+            mcp_servers=[server],
+            tools=[
+                ToolSpec(
+                    type="mcp_toolset",
+                    mcp_server_name="gh",
+                    default_config=default_config,
+                    configs=configs,
+                )
+            ],
+        )
+        listed = [_tool(f"mcp__gh__{t}") for t in ("read", "search", "write")]
+
+        with (
+            patch("aios.mcp.client.resolve_auth_for_target_url", new_callable=AsyncMock) as resolve,
+            patch("aios.mcp.client.discover_mcp_tools", new_callable=AsyncMock) as discover,
+        ):
+            resolve.return_value = (None, {})
+            discover.return_value = (listed, None)
+            tools, _instructions = await discover_session_mcp_tools(
+                pool=AsyncMock(),
+                session_id="sess_x",
+                agent=agent,
+                account_id="acc_test_stub",
+            )
+
+        assert {t["function"]["name"] for t in tools} == offered
+        # The list the model sees and what dispatch will run are the same set.
+        assert offered == {
+            t["function"]["name"]
+            for t in listed
+            if _classify_tool_call(t, agent, {"gh": server}) != "mcp_blocked"
+        }
 
     async def test_auth_resolved_per_url(self) -> None:
         """Each URL resolves auth independently — goes through
@@ -132,7 +205,7 @@ class TestDiscoverSessionMcpTools:
             name: str,
             **_kwargs: Any,
         ) -> tuple[list[dict[str, Any]], str | None]:
-            return [{"name": f"mcp__{name}__t", "auth": headers["Authorization"]}], None
+            return [_tool(f"mcp__{name}__t") | {"auth": headers["Authorization"]}], None
 
         with (
             patch("aios.mcp.client.resolve_auth_for_target_url", side_effect=_fake_resolve),
@@ -261,7 +334,7 @@ class TestDiscoverSessionMcpTools:
         ) -> tuple[list[dict[str, Any]], str | None]:
             if name == "broken":
                 raise ConnectionError("simulated discovery failure")
-            return [{"name": f"mcp__{name}__t"}], f"{name}-instructions"
+            return [_tool(f"mcp__{name}__t")], f"{name}-instructions"
 
         with (
             patch("aios.mcp.client.resolve_auth_for_target_url", new_callable=AsyncMock) as resolve,
@@ -275,7 +348,7 @@ class TestDiscoverSessionMcpTools:
                 account_id="acc_test_stub",
             )
 
-        tool_names = {t["name"] for t in tools}
+        tool_names = {t["function"]["name"] for t in tools}
         assert tool_names == {"mcp__gh__t", "mcp__ln__t"}, (
             "Failed server's tools must be omitted; healthy servers must still appear"
         )
@@ -321,7 +394,7 @@ class TestDiscoverSessionMcpTools:
             **_kwargs: Any,
         ) -> tuple[list[dict[str, Any]], str | None]:
             discovered.append(name)
-            return [{"name": f"mcp__{name}__t"}], None
+            return [_tool(f"mcp__{name}__t")], None
 
         prior = runtime.mcp_session_pool
         runtime.mcp_session_pool = pool
@@ -344,7 +417,7 @@ class TestDiscoverSessionMcpTools:
 
         # The slow server was short-circuited (never discovered); only 'ok' ran.
         assert discovered == ["ok"]
-        assert {t["name"] for t in tools} == {"mcp__ok__t"}
+        assert {t["function"]["name"] for t in tools} == {"mcp__ok__t"}
 
     async def test_group_raising_server_omitted_healthy_returned(self) -> None:
         """#1698 (b): a server whose discovery raises a bare
@@ -376,7 +449,7 @@ class TestDiscoverSessionMcpTools:
                     "unhandled errors in a TaskGroup",
                     [ConnectionError("401"), asyncio.CancelledError()],
                 )
-            return [{"name": f"mcp__{name}__t"}], f"{name}-instructions"
+            return [_tool(f"mcp__{name}__t")], f"{name}-instructions"
 
         with (
             patch("aios.mcp.client.resolve_auth_for_target_url", new_callable=AsyncMock) as resolve,
@@ -390,7 +463,7 @@ class TestDiscoverSessionMcpTools:
                 account_id="acc_test_stub",
             )
 
-        assert {t["name"] for t in tools} == {"mcp__gh__t"}, (
+        assert {t["function"]["name"] for t in tools} == {"mcp__gh__t"}, (
             "group-raising server omitted; healthy server's tools returned"
         )
         assert set(instructions) == {"gh"}
