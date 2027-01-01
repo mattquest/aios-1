@@ -80,9 +80,9 @@ except (ImportError, AttributeError):  # pragma: no cover - litellm layout drift
 # model without prices is recorded as free, which would blind every spending
 # limit. Prices: platform.claude.com/docs/en/about-claude/pricing, 2026-12-31.
 _CLAUDE_PRICES_PER_MILLION = {
-    # model: (input, output, cache read, cache write)
-    "claude-sonnet-5-6": (2.0, 10.0, 0.10, 2.50),
-    "claude-opus-5-6": (4.0, 20.0, 0.20, 5.00),
+    # model: (input, output, cache read, 5-minute cache write, 1-hour cache write)
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10, 2.50, 4.00),
+    "claude-opus-5-6": (4.0, 20.0, 0.20, 5.00, 8.00),
 }
 # An unlisted Claude model is charged like this one instead of nothing.
 _UNLISTED_CLAUDE_PRICED_AS = "claude-opus-5-6"
@@ -90,7 +90,13 @@ _UNLISTED_CLAUDE_PRICED_AS = "claude-opus-5-6"
 
 def register_missing_claude_prices() -> None:
     """Add the prices above for models LiteLLM's loaded list doesn't have."""
-    for name, (input_, output, cache_read, cache_write) in _CLAUDE_PRICES_PER_MILLION.items():
+    for name, (
+        input_,
+        output,
+        cache_read,
+        cache_write,
+        cache_write_1h,
+    ) in _CLAUDE_PRICES_PER_MILLION.items():
         if name in litellm.model_cost:
             continue
         litellm.register_model(
@@ -102,6 +108,7 @@ def register_missing_claude_prices() -> None:
                     "output_cost_per_token": output / 1_000_000,
                     "cache_read_input_token_cost": cache_read / 1_000_000,
                     "cache_creation_input_token_cost": cache_write / 1_000_000,
+                    "cache_creation_input_token_cost_above_1hr": cache_write_1h / 1_000_000,
                     "max_input_tokens": 1_000_000,
                     "max_output_tokens": 128_000,
                     "supports_adaptive_thinking": True,
@@ -326,7 +333,10 @@ def _normalize_message(msg: dict[str, Any]) -> dict[str, Any]:
     return msg
 
 
-_CACHE_CONTROL = {"type": "ephemeral"}
+# One hour, not the default five minutes: someone resting between sets or training
+# between questions comes back after more than five. Writing costs 2x the input
+# price instead of 1.25x, a miss costs the whole prompt again.
+_CACHE_CONTROL = {"type": "ephemeral", "ttl": "1h"}
 
 
 def _set_content_block_cache(msg: dict[str, Any]) -> None:
@@ -670,6 +680,10 @@ def estimate_cost_usd(model: str, usage: dict[str, int]) -> float | None:
             total_tokens=usage.get("input_tokens", 0) + usage.get("output_tokens", 0),
             prompt_tokens_details={
                 "cached_tokens": usage.get("cache_read_input_tokens", 0),
+                # Every breakpoint we place asks for an hour (_CACHE_CONTROL).
+                "cache_creation_token_details": {
+                    "ephemeral_1h_input_tokens": usage.get("cache_creation_input_tokens", 0)
+                },
             },
             cache_creation_input_tokens=usage.get("cache_creation_input_tokens", 0),
         )

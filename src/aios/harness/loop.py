@@ -1172,6 +1172,9 @@ async def _run_session_step_body(
             "event_count_read": len(events),
             "request_window_max": request_window_max,
             "configured_window_max": agent.window_max,
+            # Where the next read starts. An overflow retry squeezes history
+            # out for one attempt only, so it doesn't move the boundary.
+            **({} if adaptive_context_retry else {"window_drop": windowed.drop}),
         },
         account_id=account_id,
     )
@@ -1271,9 +1274,16 @@ async def _run_session_step_body(
 
     messages = step_ctx.messages
     tools = step_ctx.tools
+    params = agent.litellm_extra or None
+    # The names the model may call this step; narrower than ``tools`` when a
+    # message turned them off.
+    callable_tools = tools
     user_tool_mode = _latest_user_tool_mode(events)
-    if user_tool_mode == "none":
-        tools = []
+    if user_tool_mode == "none" and tools:
+        # Tools open the provider's cached prefix. Leaving them out would
+        # re-bill the whole prompt for a "thanks"; forbidding calls keeps it.
+        callable_tools = []
+        params = {**(params or {}), "tool_choice": "none"}
         log.info(
             "step.user_tools_attenuated",
             session_id=session_id,
@@ -1282,7 +1292,8 @@ async def _run_session_step_body(
     tool_rounds = _tool_rounds_since_last_user(messages)
     if tool_rounds >= _MAX_TOOL_ROUNDS_PER_USER_TURN:
         messages = _force_conversational_recovery(messages)
-        tools = []
+        tools = callable_tools = []
+        params = agent.litellm_extra or None
         log.warning(
             "step.tool_round_budget_exhausted",
             session_id=session_id,
@@ -1319,7 +1330,7 @@ async def _run_session_step_body(
     llm_request = LlmRequest(
         messages=messages,
         tools=tools if tools else None,
-        params=agent.litellm_extra or None,
+        params=params,
         session_id=session_id,
     )
 
@@ -1830,14 +1841,14 @@ async def _run_session_step_body(
     if tool_calls:
         # ── harness invariant (#1773 defect 2): the callable set ≡ the offered set ──
         #
-        # ``tools`` (== ``step_ctx.tools``, above) is the FROZEN array actually sent
-        # with THIS inference call — the model may only invoke a name present in it.
+        # ``callable_tools`` is the FROZEN array actually sent with THIS inference
+        # call, or empty when the call forbade tools — the model may only invoke a name present in it.
         # A call naming anything else (unknown to the registry entirely, or
         # registered-but-not-offered this step, e.g. ``return``/``error`` after the
         # request that opened them closed) is REJECTED with a visible, typed tool
         # error, never routed to a handler. Per-call granularity: an offered call in
         # the same turn as an unoffered one still dispatches normally.
-        offered_names = {(t.get("function") or {}).get("name") for t in tools}
+        offered_names = {(t.get("function") or {}).get("name") for t in callable_tools}
         offered_calls = [tc for tc in tool_calls if _tc_name(tc) in offered_names]
         unoffered_calls = [tc for tc in tool_calls if _tc_name(tc) not in offered_names]
 
