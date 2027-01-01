@@ -252,6 +252,11 @@ _MODEL_TOKEN_CLASS_MAX = 8.0
 # this far under ``window_max``.
 _WINDOW_SAFETY_MARGIN = 0.30
 
+# How far past ``window_max`` the open turn may run before a snap may cut into
+# it. In the same budgeted tokens as the snap math, so the real prompt is
+# smaller still.
+_OPEN_TURN_CEILING = 1.5
+
 _model_token_ratio_cache: dict[tuple[str, float], tuple[float, dict[str, float]]] = {}
 
 
@@ -2525,6 +2530,34 @@ async def latest_window_drop(
     return int(drop or 0)
 
 
+async def open_turn_start(
+    conn: asyncpg.Connection[Any], session_id: str, *, account_id: str
+) -> int:
+    """Where the open turn begins, as a window drop boundary.
+
+    The open turn is the last finished reply (an assistant message that calls
+    no tools) and everything after it: the request being worked on, and the
+    reply it may answer ("yes, do that"). Returns 0 when nothing has been
+    answered yet.
+    """
+    start = await conn.fetchval(
+        "SELECT prev.cumulative_tokens FROM ("
+        "  SELECT seq FROM events "
+        "  WHERE session_id = $1 AND account_id = $2 AND kind = 'message' "
+        "  AND role = 'assistant' "
+        "  AND COALESCE(data->'tool_calls', 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb) "
+        "  ORDER BY seq DESC LIMIT 1"
+        ") reply CROSS JOIN LATERAL ("
+        "  SELECT cumulative_tokens FROM events "
+        "  WHERE session_id = $1 AND account_id = $2 AND kind = 'message' "
+        "  AND seq < reply.seq ORDER BY seq DESC LIMIT 1"
+        ") prev",
+        session_id,
+        account_id,
+    )
+    return int(start or 0)
+
+
 async def read_windowed_events(
     conn: asyncpg.Connection[Any],
     session_id: str,
@@ -2534,6 +2567,7 @@ async def read_windowed_events(
     window_max: int,
     model: str,
     overhead_local: int | OverheadLocalSplit,
+    keep_open_turn: bool = True,
 ) -> WindowedEvents:
     """Read message events for the session's trailing context window.
 
@@ -2582,6 +2616,14 @@ async def read_windowed_events(
     conversation prefix. The last boundary is read back from the session's
     ``read_window_end`` spans (:func:`latest_window_drop`) and kept until the
     content after it no longer fits.
+
+    A snap never cuts into the open turn (:func:`open_turn_start`) while that
+    turn fits in ``_OPEN_TURN_CEILING`` times ``window_max``. One turn can read
+    and rewrite a whole plan, and a plain snap then dropped the request the
+    model was still working on. Past the ceiling the plain snap applies, so a
+    session that works for hours on one request stays bounded. An overflow
+    retry passes ``keep_open_turn=False``: the provider refused the prompt, so
+    it has to shrink.
 
     Falls back to :func:`read_message_events` (loading all events) when
     cumulative data is not available (pre-backfill sessions or rolling
@@ -2680,6 +2722,12 @@ async def read_windowed_events(
         retained_effective, window_min=events_window_min, window_max=events_window_max
     )
     drop = held + math.ceil(drop_effective / effective_ratio)
+
+    if keep_open_turn and drop > held:
+        turn_start = await queries.open_turn_start(conn, session_id, account_id=account_id)
+        turn_effective = (total - turn_start) * effective_ratio + overhead_effective
+        if turn_effective <= window_max * _OPEN_TURN_CEILING:
+            drop = max(held, min(drop, turn_start))
 
     # Never drop the entire window: the window must keep a non-empty tail.
     # Here ``events_window_min`` can clamp to 0 when overhead exceeds

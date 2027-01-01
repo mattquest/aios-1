@@ -1145,6 +1145,7 @@ async def _run_session_step_body(
             window_max=request_window_max,
             model=capability_model,
             overhead_local=prelude_overhead_local(prelude),
+            keep_open_turn=not adaptive_context_retry,
             account_id=account_id,
         )
     except Exception:

@@ -93,6 +93,8 @@ class _FakeConn:
     async def fetchval(self, sql: str, *args: Any) -> Any:
         if "window_drop" in sql:
             return None  # No earlier read: the boundary starts at 0.
+        if "CROSS JOIN LATERAL" in sql:
+            return self.total_local  # Everything is answered: no open turn to keep.
         if "SELECT created_at FROM events" in sql:
             # ``began_at`` O(1) seek — present iff there is an omitted message.
             row = self.omission_row
