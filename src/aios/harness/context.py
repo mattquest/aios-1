@@ -1370,8 +1370,9 @@ def build_messages(
     max_stimulus_seq: int = 0
 
     for e in events:
-        # Model-visible lifecycle notices: the only non-message events that render. Append-only at this seq position (monotonic) and
-        # NOT stimulus-bearing — deliberately does not touch max_stimulus_seq,
+        # Model-visible lifecycle notices: the only non-message events that
+        # render. Append-only at this seq position (monotonic) and NOT
+        # stimulus-bearing — deliberately does not touch max_stimulus_seq,
         # so a GC/reset append never advances ``reacting_to`` or wakes the
         # session; the model reads the notice at its next genuine wake.
         if e.kind == "lifecycle" and e.data.get("event") in MODEL_VISIBLE_LIFECYCLE_EVENTS:
