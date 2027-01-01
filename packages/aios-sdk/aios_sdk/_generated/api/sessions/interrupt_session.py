@@ -76,10 +76,12 @@ def sync_detailed(
 ) -> Response[HTTPValidationError | Session]:
     """Interrupt
 
-     Interrupt a running session: cancel all in-flight work and record the
-    interrupt. Status is derived, so the session then reads ``idle`` if nothing
-    is owed, or ``active`` if a cancelled tool's result re-wakes a follow-up
-    step (strictly more honest than the old unconditional idle).
+     Interrupt a running session: cancel all in-flight work and end the turn.
+
+    Nothing logged before the interrupt, and no result of a tool call it cut
+    short, starts another step: the session stays idle until a new message or a
+    new approval arrives. The one exception is a session that still owes another
+    session, run or API caller a response, which carries on so it can answer.
 
     Args:
         session_id (str):
@@ -116,10 +118,12 @@ def sync(
 ) -> HTTPValidationError | Session | None:
     """Interrupt
 
-     Interrupt a running session: cancel all in-flight work and record the
-    interrupt. Status is derived, so the session then reads ``idle`` if nothing
-    is owed, or ``active`` if a cancelled tool's result re-wakes a follow-up
-    step (strictly more honest than the old unconditional idle).
+     Interrupt a running session: cancel all in-flight work and end the turn.
+
+    Nothing logged before the interrupt, and no result of a tool call it cut
+    short, starts another step: the session stays idle until a new message or a
+    new approval arrives. The one exception is a session that still owes another
+    session, run or API caller a response, which carries on so it can answer.
 
     Args:
         session_id (str):
@@ -151,10 +155,12 @@ async def asyncio_detailed(
 ) -> Response[HTTPValidationError | Session]:
     """Interrupt
 
-     Interrupt a running session: cancel all in-flight work and record the
-    interrupt. Status is derived, so the session then reads ``idle`` if nothing
-    is owed, or ``active`` if a cancelled tool's result re-wakes a follow-up
-    step (strictly more honest than the old unconditional idle).
+     Interrupt a running session: cancel all in-flight work and end the turn.
+
+    Nothing logged before the interrupt, and no result of a tool call it cut
+    short, starts another step: the session stays idle until a new message or a
+    new approval arrives. The one exception is a session that still owes another
+    session, run or API caller a response, which carries on so it can answer.
 
     Args:
         session_id (str):
@@ -189,10 +195,12 @@ async def asyncio(
 ) -> HTTPValidationError | Session | None:
     """Interrupt
 
-     Interrupt a running session: cancel all in-flight work and record the
-    interrupt. Status is derived, so the session then reads ``idle`` if nothing
-    is owed, or ``active`` if a cancelled tool's result re-wakes a follow-up
-    step (strictly more honest than the old unconditional idle).
+     Interrupt a running session: cancel all in-flight work and end the turn.
+
+    Nothing logged before the interrupt, and no result of a tool call it cut
+    short, starts another step: the session stays idle until a new message or a
+    new approval arrives. The one exception is a session that still owes another
+    session, run or API caller a response, which carries on so it can answer.
 
     Args:
         session_id (str):

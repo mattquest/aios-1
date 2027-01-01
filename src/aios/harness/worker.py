@@ -1003,9 +1003,8 @@ async def _redrive_interrupts_for_tracked_sessions(
     session's latest ``interrupt`` seq is compared against the ``start_seq``
     already threaded through the registry (:meth:`InflightToolRegistry.register_step`
     / the per-task ``dispatch_seq`` captured in :meth:`InflightToolRegistry.add`),
-    so a step or tool dispatch that began AT OR AFTER the interrupt — a
-    legitimate post-interrupt follow-up step (documented re-wake semantics,
-    ``routers/sessions.py:553-556``) — is never cancelled. Cancelling an
+    so a step or tool dispatch that began AT OR AFTER the interrupt — one
+    answering a message sent after it — is never cancelled. Cancelling an
     already-finished task is a no-op (idempotent), so running this on every
     reconnect — not just once — is safe and self-healing.
     """

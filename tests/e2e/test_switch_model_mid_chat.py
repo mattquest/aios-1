@@ -7,6 +7,7 @@ API refuses about replayed turns, and the Grok one refuses Claude's fields.
 
 from __future__ import annotations
 
+import asyncio
 import http.server
 import itertools
 import json
@@ -22,7 +23,8 @@ from aios.db import queries
 from aios.services import agents as agents_service
 from aios.services import sessions as sessions_service
 from tests.conftest import needs_docker
-from tests.e2e.harness import Harness
+from tests.e2e.harness import Harness, last_assistant_content
+from tests.e2e.test_stop import record_stop, stop
 from tests.unit.test_completion_claude_contract import COACH_PARAMS
 
 ACCOUNT = "acc_test_stub"
@@ -78,7 +80,19 @@ def _claude_problem(body: dict[str, Any]) -> str | None:
 
 
 def _grok_problem(body: dict[str, Any]) -> str | None:
-    return "unknown field" if "thinking_blocks" in json.dumps(body["messages"]) else None
+    if "thinking_blocks" in json.dumps(body["messages"]):
+        return "unknown field"
+    open_calls: set[str] = set()
+    for message in body["messages"]:
+        if message["role"] == "tool":
+            if message["tool_call_id"] not in open_calls:
+                return "tool result without a tool call"
+            open_calls.remove(message["tool_call_id"])
+        elif open_calls:
+            return "tool call without a tool result"
+        else:
+            open_calls = {call["id"] for call in message.get("tool_calls") or []}
+    return None
 
 
 def _thinking() -> dict[str, str]:
@@ -219,3 +233,72 @@ async def test_a_chat_moves_from_grok_to_claude_and_back(harness: Harness, provi
     assert [round(b - a, 6) for a, b in itertools.pairwise(costs)] == pytest.approx(
         [2 * GROK_COST, 2 * CLAUDE_COST, 2 * CLAUDE_COST, 2 * GROK_COST, 2 * CLAUDE_COST]
     )
+
+
+@needs_docker
+@pytest.mark.parametrize("model", [GROK, CLAUDE])
+async def test_a_stopped_chat_still_reads_as_a_valid_one(
+    harness: Harness, providers: str, model: str
+) -> None:
+    """Each way a Stop can leave the log, then a message that gets an answer."""
+    started = asyncio.Event()
+    hold = True
+
+    async def lookup(session_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        started.set()
+        if hold:
+            await asyncio.Event().wait()
+        return {"output": "last squat: 95 kg"}
+
+    harness.register_tool("lookup", lookup)
+    session = await harness.start("How heavy today?")
+    pool = harness._pool
+    assert session.agent_id is not None
+    agent = await agents_service.get_agent(pool, session.agent_id, account_id=ACCOUNT)
+    extra = (
+        {**COACH_PARAMS, "api_base": providers}
+        if model == CLAUDE
+        else {"extra_body": {"reasoning_effort": "medium"}, "api_base": f"{providers}/v1"}
+    )
+    await agents_service.update_agent(
+        pool,
+        agent.id,
+        account_id=ACCOUNT,
+        expected_version=agent.version,
+        model=model,
+        litellm_extra={**extra, "api_key": "x"},
+    )
+    with (
+        mock.patch("aios.harness.completion.litellm.acompletion", REAL_ACOMPLETION),
+        mock.patch("aios.harness.completion.litellm.stream_chunk_builder", REAL_CHUNK_BUILDER),
+    ):
+        # Stopped during a lookup.
+        await harness.run_step(session.id)
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await stop(harness, session.id)
+        await harness.run_until_idle(session.id)
+        assert len(_Providers.seen) == 1
+
+        # Stopped before the model said anything.
+        await harness.inject_message(session.id, "And tomorrow?")
+        await stop(harness, session.id)
+        await harness.run_until_idle(session.id)
+        assert len(_Providers.seen) == 1
+
+        # Stopped during a lookup, with the next message in before its result.
+        started.clear()
+        await harness.inject_message(session.id, "And Friday?")
+        await harness.run_step(session.id)
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await record_stop(harness, session.id)
+        hold = False
+        await harness.inject_message(session.id, "And Sunday?")
+        harness._inflight_tool_registry.cancel_session(session.id)
+        await harness.run_until_idle(session.id)
+
+    assert (await harness.session(session.id)).stop_reason == {"type": "end_turn"}
+    assert last_assistant_content(await harness.events(session.id)).endswith("kg.")
+    last = json.dumps(_Providers.seen[-1][1]["messages"])
+    for said in ("How heavy today?", "And tomorrow?", "And Friday?", "And Sunday?"):
+        assert said in last
+    assert last.count("cancelled") == 2
