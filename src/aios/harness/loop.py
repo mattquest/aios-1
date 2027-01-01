@@ -795,8 +795,7 @@ async def run_session_step(
         # interrupt-listener reconnect re-drive (``worker._run_interrupt_listener``)
         # compares it against the interrupt's seq so a re-drive of an OLDER,
         # outage-window interrupt can never cancel a step that began AFTER that
-        # interrupt (a legitimate post-interrupt follow-up step, documented
-        # re-wake semantics at ``routers/sessions.py:553-556``).
+        # interrupt (one answering a message sent after it).
         inflight_tool_registry.register_step(
             session_id, current_task, start_seq=getattr(step_start, "seq", None)
         )
@@ -2239,9 +2238,8 @@ async def _dispatch_confirmed_tools(
     cancelled arm) instead of being returned for launch, so the call closes
     and the sweep stops re-waking. A FRESH confirmation issued after the
     interrupt has a higher seq than the interrupt and is unaffected — it
-    dispatches normally, preserving both the documented post-interrupt
-    re-wake semantics and the #746 "fresh confirm of an old proposal is
-    fresh intent" rule.
+    dispatches normally, preserving the #746 "fresh confirm of an old
+    proposal is fresh intent" rule.
     """
     dispatchable = await sessions_service.list_confirmed_unresolved_tool_calls(
         pool, session_id, account_id=account_id

@@ -17,6 +17,7 @@ from typing import Any, Final, NamedTuple, Protocol, runtime_checkable
 import asyncpg
 
 from aios.db import queries
+from aios.db.queries import open_request_anti_join
 from aios.db.queries.connections import _session_bound_to_connection_predicate
 from aios.errors import (
     NotFoundError,
@@ -1295,6 +1296,62 @@ async def tool_error_counts_since_last_user(
     return int(row["pair_count"]), int(row["tool_count"]), int(row["turn_count"])
 
 
+# A session that owes another one an answer keeps going after an interrupt: its
+# caller is parked until the response lands, and only another turn can write one.
+# Stopping such a session for good is what a cancel marker is for.
+_OWES_RESPONSE_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM events req WHERE "
+    + open_request_anti_join(sid="$1", acct="$2", awaited_only=True, floor_bounded=True)
+    + ")"
+)
+
+# Did the user stop the turn that asked for tool call ``$3``? True when an
+# ``interrupt`` landed after the step that emitted the call began, and nobody has
+# approved the call since (a fresh approval is fresh intent, #746/#1756). Anchored
+# on the step rather than on the assistant message because a step can still write
+# its message in the moment between the interrupt and its own cancellation.
+#
+# This reads the log, not how the task ended, so every way such a call can close
+# gives the same answer: cancelled, finished just as the user stopped, or repaired
+# as a ghost after a crash. A call cancelled by a worker restart is not stopped.
+_CALL_WAS_STOPPED_SQL = f"""
+    WITH asked AS (
+        SELECT seq FROM events
+         WHERE session_id = $1
+           AND account_id = $2
+           AND kind = 'message'
+           AND data->>'role' = 'assistant'
+           AND data ? 'tool_calls'
+           AND data->'tool_calls' @> jsonb_build_array(jsonb_build_object('id', $3::text))
+         ORDER BY seq DESC LIMIT 1
+    ), began AS (
+        SELECT COALESCE(
+            (SELECT s.seq FROM events s
+              WHERE s.session_id = $1
+                AND s.kind = 'span'
+                AND s.data->>'event' = 'step_start'
+                AND s.seq < asked.seq
+              ORDER BY s.seq DESC LIMIT 1),
+            asked.seq) AS seq
+          FROM asked
+    )
+    SELECT EXISTS (
+        SELECT 1 FROM events i
+         WHERE i.session_id = $1
+           AND i.seq > (SELECT seq FROM began)
+           AND i.kind = 'interrupt'
+           AND NOT EXISTS (
+               SELECT 1 FROM events ok
+                WHERE ok.session_id = $1
+                  AND ok.kind = 'lifecycle'
+                  AND ok.data->>'event' = 'tool_confirmed'
+                  AND ok.data->>'result' = 'allow'
+                  AND ok.data->>'tool_call_id' = $3
+                  AND ok.seq > i.seq)
+    ) AND NOT ({_OWES_RESPONSE_SQL})
+"""
+
+
 async def append_event(
     conn: asyncpg.Connection[Any],
     *,
@@ -1372,10 +1429,13 @@ async def append_event(
     # (the error latch) — an unreacted tool result keeps the session active, but
     # must NOT clear an error. See ``_SESSION_ACTIVE_EXPR``.
     #
-    # Every tool result is a stimulus: the session wakes and the model gets a
-    # turn to react to any tool completion (including a ``signal_send`` delivery
+    # A tool result is a stimulus: the session wakes and the model gets a turn
+    # to react to any tool completion (including a ``signal_send`` delivery
     # ack), restoring the standard agentic loop (tool call → result → continue).
+    # The one exception is a call the user stopped, decided under the row lock
+    # below (``_CALL_WAS_STOPPED_SQL``).
     is_stimulus = kind == "message" and role != "assistant"
+    is_interrupt = kind == "interrupt"
     # ``is_errored_lifecycle_event`` reads the SAME constant the error latch
     # writes (``harness/loop.py:_latch_errored_turn``). The read is off the JSONB
     # ``data`` (type ``Any``), which cannot bind to the write literal — see the
@@ -1399,6 +1459,11 @@ async def append_event(
     # session to idle (breaks the litellm/harness-error retry loop — the
     # session must stay active so the sweep re-picks it). Reaction is tracked by
     # assistant ``reacting_to``, never by turn boundaries.
+    #
+    # An ``interrupt`` is the exception: the user no longer wants a reaction to
+    # anything logged so far, so it moves the watermark to its own seq. Without
+    # that, the message whose answer was stopped is still unreacted and the next
+    # sweep answers it anyway.
     reacting_to_seq = int(data.get("reacting_to") or 0) if is_assistant_message else 0
 
     # ── Pre-transaction compute (issue #862, #991) ────────────────────────
@@ -1440,6 +1505,15 @@ async def append_event(
             chan_candidate = resolved_tool_channel
 
     async with conn.transaction():
+        if kind == "message" and role == "tool":
+            # Lock first, so an interrupt is either visible here or sequenced
+            # after this result (and then covers it through the watermark).
+            await conn.execute("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE", session_id)
+            is_stimulus = not await conn.fetchval(
+                _CALL_WAS_STOPPED_SQL, session_id, account_id, data.get("tool_call_id")
+            )
+        elif is_interrupt:
+            is_interrupt = not await conn.fetchval(_OWES_RESPONSE_SQL, session_id, account_id)
         seq_row = await conn.fetchrow(
             "UPDATE sessions "
             "SET last_event_seq = last_event_seq + 1, "
@@ -1452,6 +1526,7 @@ async def append_event(
             "    last_reacted_seq = CASE "
             "        WHEN $7 THEN GREATEST(last_reacted_seq, "
             "            CASE WHEN $6 > 0 THEN $6 ELSE last_event_seq + 1 END) "
+            "        WHEN $10 THEN last_event_seq + 1 "
             "        ELSE last_reacted_seq END, "
             # ``channels`` (issue #1742): maintain the session's channel set
             # on the SAME row-locked UPDATE that allocates the seq — zero
@@ -1480,6 +1555,7 @@ async def append_event(
             is_assistant_message,
             is_stimulus,
             chan_candidate,
+            is_interrupt,
         )
         if seq_row is None:
             # Treat archived as "session no longer exists for write purposes."
