@@ -576,21 +576,7 @@ async def interrupt(
     short, starts another step: the session stays idle until a new message or a
     new approval arrives. The one exception is a session that still owes another
     session, run or API caller a response, which carries on so it can answer."""
-    await service.append_event(
-        pool, session_id, "interrupt", {"reason": body.reason}, account_id=account_id
-    )
-    # Record the stop_reason only; ``status`` is derived. Appending the interrupt
-    # above is what settles it (``append_event`` moves the reaction watermark).
-    await service.set_session_stop_reason(
-        pool, session_id, {"type": "interrupt"}, account_id=account_id
-    )
-    await service.append_event(
-        pool,
-        session_id,
-        "lifecycle",
-        {"event": "interrupted", "status": "idle", "stop_reason": "interrupt"},
-        account_id=account_id,
-    )
+    await service.interrupt_session(pool, session_id, reason=body.reason, account_id=account_id)
     await pool.execute("SELECT pg_notify($1, $2)", SESSION_INTERRUPT_CHANNEL, session_id)
     return await service.get_session(pool, session_id, account_id=account_id)
 

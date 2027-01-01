@@ -1604,6 +1604,25 @@ async def decrement_open_tool_call_count(
     )
 
 
+async def lock_session_for_interrupt(
+    conn: asyncpg.Connection[Any], session_id: str, *, account_id: str
+) -> bool:
+    """Lock the session row and return whether an interrupt now cuts work short.
+
+    False when the session is already idle, and when it still owes an awaited
+    response: that one carries on after the interrupt (see ``append_event``).
+    Call inside the transaction that appends the interrupt.
+    """
+    return bool(
+        await conn.fetchval(
+            f"SELECT {_SESSION_ACTIVE_EXPR} AND NOT ({queries.OWES_RESPONSE_SQL}) "
+            "FROM sessions WHERE id = $1 AND account_id = $2 FOR UPDATE",
+            session_id,
+            account_id,
+        )
+    )
+
+
 async def set_session_stop_reason(
     conn: asyncpg.Connection[Any],
     session_id: str,
