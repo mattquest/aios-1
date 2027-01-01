@@ -32,8 +32,8 @@ USAGE = {
     "cache_read_input_tokens": 40_000,
     "cache_creation_input_tokens": 2_000,
 }
-# 1,000 new at $2, 2,000 written at $2.50, 40,000 cached at $0.10, 500 out at $10.
-USAGE_COST = 0.016
+# 1,000 new at $2, 2,000 written for an hour at $4, 40,000 cached at $0.10, 500 out at $10.
+USAGE_COST = 0.019
 
 
 def _events(model: str) -> list[dict[str, Any]]:
@@ -57,6 +57,10 @@ def _events(model: str) -> list[dict[str, Any]]:
                     "input_tokens": 1_000,
                     "cache_read_input_tokens": 40_000,
                     "cache_creation_input_tokens": 2_000,
+                    "cache_creation": {
+                        "ephemeral_5m_input_tokens": 0,
+                        "ephemeral_1h_input_tokens": 2_000,
+                    },
                     "output_tokens": 1,
                 },
             },
@@ -152,7 +156,10 @@ async def test_coach_request_continues_a_chat_another_company_started(
     assert body["max_tokens"] == 64_000
     assert body["thinking"] == COACH_PARAMS["thinking"]
     assert body["output_config"] == {"effort": "medium"}
-    assert body["system"][0]["cache_control"] == {"type": "ephemeral"}
+    hour = {"type": "ephemeral", "ttl": "1h"}
+    assert body["system"][0]["cache_control"] == hour
+    assert body["tools"][-1]["cache_control"] == hour
+    assert body["messages"][-1]["content"][0]["content"][0]["cache_control"] == hour
     assert [block["type"] for block in body["messages"][1]["content"]] == ["text", "tool_use"]
     assert "grok thoughts" not in json.dumps(body)
 
@@ -167,6 +174,41 @@ async def test_coach_request_continues_a_chat_another_company_started(
         else completion.estimate_cost_usd(MODEL, response.usage)
     )
     assert cost == pytest.approx(USAGE_COST)
+
+
+@pytest.mark.asyncio
+async def test_forbidding_tools_still_sends_them(
+    claude_server: tuple[str, list[tuple[dict[str, str], dict[str, Any]]]],
+) -> None:
+    api_base, seen = claude_server
+    request = completion.LlmRequest(
+        messages=[
+            {"role": "system", "content": "You are the coach."},
+            {"role": "user", "content": "thanks"},
+        ],
+        tools=[
+            {
+                "type": "function",
+                "function": {
+                    "name": "lookup",
+                    "description": "d",
+                    "parameters": {"type": "object"},
+                },
+            }
+        ],
+        params={
+            **copy.deepcopy(COACH_PARAMS),
+            "tool_choice": "none",
+            "api_base": api_base,
+            "api_key": "x",
+        },
+        session_id="sess_1",
+    )
+    await completion.stream_litellm(request, model=MODEL, pool=_StubPool())
+
+    _, body = seen[0]
+    assert body["tool_choice"]["type"] == "none"
+    assert [tool["name"] for tool in body["tools"]] == ["lookup"]
 
 
 def test_prices_survive_a_failed_price_list_download(monkeypatch: pytest.MonkeyPatch) -> None:

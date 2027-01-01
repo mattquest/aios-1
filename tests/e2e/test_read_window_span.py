@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.e2e.harness import Harness, assistant
+from tests.e2e.harness import Harness, assistant, bash, tool_results
 
 
 class TestReadWindowSpan:
@@ -136,3 +136,44 @@ class TestReadWindowSpan:
             f"mismatched spans: {len(starts)} starts vs {len(ends)} ends"
         )
         assert any(e.data.get("is_error") is True for e in ends)
+
+    async def test_read_window_end_records_where_the_next_read_starts(
+        self, harness: Harness
+    ) -> None:
+        harness.script_model([assistant("Hi!")])
+        session = await harness.start("hello")
+        await harness.run_until_idle(session.id)
+
+        events = await harness.all_events(session.id)
+        [end] = [e for e in events if e.data.get("event") == "read_window_end"]
+        assert end.data["window_drop"] == 0
+
+
+class TestToolFreeMessage:
+    async def test_tools_stay_in_the_prompt_but_cannot_be_called(self, harness: Harness) -> None:
+        """Dropping the tools from a "thanks" would re-bill the whole cached prompt."""
+        from aios.services import sessions as sessions_service
+
+        harness.script_model(
+            [assistant("Hi!"), assistant(tool_calls=[bash("echo no")]), assistant("Welcome!")]
+        )
+        session = await harness.start("hello", tools=["bash"])
+        await harness.run_until_idle(session.id)
+        await sessions_service.append_user_message(
+            harness._pool,
+            session.id,
+            "thanks",
+            metadata={"tool_mode": "none"},
+            account_id="acc_test_stub",
+        )
+        await harness.run_until_idle(session.id)
+
+        before, thanks = harness.model_calls[0], harness.model_calls[1]
+        assert "tool_choice" not in before
+        assert thanks["tool_choice"] == "none"
+        assert [t["function"]["name"] for t in thanks["tools"]] == [
+            t["function"]["name"] for t in before["tools"]
+        ]
+        # A model that calls one anyway is refused, not obeyed.
+        [result] = tool_results(await harness.events(session.id))
+        assert result["is_error"] is True

@@ -2506,6 +2506,25 @@ async def _retained_class_mass(
     return out
 
 
+async def latest_window_drop(
+    conn: asyncpg.Connection[Any], session_id: str, *, account_id: str
+) -> int:
+    """The boundary the session's last window read used, or 0 if it has none.
+
+    Walks ``(session_id, seq)`` backward; every step stamps one, so the newest
+    is a few rows from the end.
+    """
+    drop = await conn.fetchval(
+        "SELECT (data->>'window_drop')::bigint FROM events "
+        "WHERE session_id = $1 AND account_id = $2 AND kind = 'span' "
+        "AND data->>'event' = 'read_window_end' AND data ? 'window_drop' "
+        "ORDER BY seq DESC LIMIT 1",
+        session_id,
+        account_id,
+    )
+    return int(drop or 0)
+
+
 async def read_windowed_events(
     conn: asyncpg.Connection[Any],
     session_id: str,
@@ -2555,6 +2574,14 @@ async def read_windowed_events(
     standard-error bucketing, so mature calibrations do not drift on every
     new sample.  Early calibrations are coarse by design and converge as
     the sample count grows.
+
+    The boundary itself never moves back. ``R`` shifts from call to call with
+    the fit and with the session's own mix of content, so a boundary recomputed
+    from scratch each time moved both ways: dropped history came back and left
+    again between calls seconds apart, and every move re-billed the whole
+    conversation prefix. The last boundary is read back from the session's
+    ``read_window_end`` spans (:func:`latest_window_drop`) and kept until the
+    content after it no longer fits.
 
     Falls back to :func:`read_message_events` (loading all events) when
     cumulative data is not available (pre-backfill sessions or rolling
@@ -2631,8 +2658,10 @@ async def read_windowed_events(
             f"exceeds window_max ({window_max}); no budget remains for events"
         )
 
-    total_effective = round(total * effective_ratio)
-    if total_effective <= events_window_max:
+    held = await queries.latest_window_drop(conn, session_id, account_id=account_id)
+    held = max(0, min(held, total - 1))
+    retained_effective = round((total - held) * effective_ratio)
+    if held == 0 and retained_effective <= events_window_max:
         return WindowedEvents(
             events=await queries.read_windowed_context_events(
                 conn, session_id, account_id=account_id
@@ -2648,17 +2677,9 @@ async def read_windowed_events(
     # ``window_max`` even when ratio error would otherwise leave one
     # message straddling the boundary.
     drop_effective = tokens_to_drop(
-        total_effective, window_min=events_window_min, window_max=events_window_max
+        retained_effective, window_min=events_window_min, window_max=events_window_max
     )
-    if drop_effective == 0:
-        return WindowedEvents(
-            events=await queries.read_windowed_context_events(
-                conn, session_id, account_id=account_id
-            ),
-            omission=None,
-        )
-
-    drop = math.ceil(drop_effective / effective_ratio)
+    drop = held + math.ceil(drop_effective / effective_ratio)
 
     # Never drop the entire window: the window must keep a non-empty tail.
     # Here ``events_window_min`` can clamp to 0 when overhead exceeds
@@ -2702,7 +2723,7 @@ async def read_windowed_events(
     )
     if boundary_row is None:
         # Nothing omitted.
-        return WindowedEvents(events=events, omission=None)
+        return WindowedEvents(events=events, omission=None, drop=drop)
 
     omitted_messages = boundary_row["cumulative_messages"]
     if omitted_messages is None:
@@ -2733,7 +2754,7 @@ async def read_windowed_events(
         account_id,
     )
     omission = WindowOmission(began_at=began_at, omitted_messages=omitted_messages)
-    return WindowedEvents(events=events, omission=omission)
+    return WindowedEvents(events=events, omission=omission, drop=drop)
 
 
 async def find_latest_model_workflow_park(

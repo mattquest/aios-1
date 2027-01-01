@@ -68,7 +68,12 @@ class WindowedEvents:
     """A context window over a session log: the retained trailing slate,
     plus facts about what the drop boundary excluded.  ``omission`` is
     ``None`` when nothing is excluded — the whole transcript fits, or an
-    oversized first event straddles the boundary."""
+    oversized first event straddles the boundary.
+
+    ``drop`` is the boundary itself, in ``cumulative_tokens`` units (0 when
+    nothing is excluded). The step stamps it on its ``read_window_end`` span,
+    and the next read starts from it, so the boundary only moves forward."""
 
     events: list[Event]
     omission: WindowOmission | None
+    drop: int = 0
