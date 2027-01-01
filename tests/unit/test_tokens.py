@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 from aios.harness.context import render_user_event
 from aios.harness.tokens import approx_tokens, tokens_to_drop
@@ -211,7 +211,7 @@ class TestApproxTokensEquivalenceMatrix:
                 want = int(
                     token_counter(
                         messages=list(msgs),
-                        tools=list(tools) if tools else None,
+                        tools=cast(Any, list(tools)) if tools else None,
                     )
                 )
                 assert got == want, (msgs, tools, got, want)

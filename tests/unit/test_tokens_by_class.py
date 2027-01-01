@@ -7,7 +7,7 @@ classes without touching the neutral baseline counter itself.
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 from aios.harness.tokens import (
     CONTENT_CLASSES,
@@ -156,7 +156,7 @@ def _reference_count(
     return int(
         token_counter(
             messages=list(messages),
-            tools=list(tools) if tools else None,
+            tools=cast(Any, list(tools)) if tools else None,
         )
     )
 
